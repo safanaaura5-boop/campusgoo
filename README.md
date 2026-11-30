@@ -54,6 +54,6 @@ The default API URL is `http://localhost:4000/api`; override it with `VITE_API_U
 
 - **Customer:** register/login, create a nearby delivery, select pickup/drop-off pins on the map, track order status, and rate completed deliveries.
 - **Courier:** register/login, toggle availability, view assigned orders, and advance delivery status.
-- **Admin:** review orders and map routes, assign orders and manage courier availability, activate/deactivate users, update payment status, and hide/show customer ratings.
+- **Admin:** review orders and map routes, assign orders and manage courier availability, activate/deactivate users, view/edit route distance and duration metadata, update payment status, and hide/show customer ratings.
 
 The initial delivery fee is fixed at Rp10.000 for the MVP. Online transfer and e-wallet payment status are recorded for admin management; no payment-provider integration is included.

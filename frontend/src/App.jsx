@@ -36,6 +36,7 @@ function App() {
   const [couriers, setCouriers] = useState([]);
   const [payments, setPayments] = useState([]);
   const [ratings, setRatings] = useState([]);
+  const [routes, setRoutes] = useState([]);
   const [availability, setAvailability] = useState(false);
   const [view, setView] = useState('orders');
   const [selectedId, setSelectedId] = useState(null);
@@ -53,16 +54,18 @@ function App() {
       setAvailability(Boolean(courier.is_available));
     }
     if (activeUser.role === 'admin') {
-      const [userData, courierData, paymentData, ratingData] = await Promise.all([
+      const [userData, courierData, paymentData, ratingData, routeData] = await Promise.all([
         api('/admin/users', { token: activeToken }),
         api('/couriers', { token: activeToken }),
         api('/admin/payments', { token: activeToken }),
-        api('/admin/ratings', { token: activeToken })
+        api('/admin/ratings', { token: activeToken }),
+        api('/admin/routes', { token: activeToken })
       ]);
       setUsers(userData.users);
       setCouriers(courierData.couriers);
       setPayments(paymentData.payments);
       setRatings(ratingData.ratings);
+      setRoutes(routeData.routes);
     }
   }, []);
 
@@ -164,7 +167,7 @@ function App() {
         {user.role === 'admin' && (
           <AdminView
             view={view} setView={setView} orders={orders} users={users} couriers={couriers}
-            payments={payments} ratings={ratings} selectedOrder={selectedOrder} selectedId={selectedId}
+            payments={payments} ratings={ratings} routes={routes} selectedOrder={selectedOrder} selectedId={selectedId}
             setSelectedId={setSelectedId} token={token} busy={busy} run={run}
           />
         )}
@@ -306,11 +309,12 @@ const adminTabs = [
   { id: 'orders', label: 'Pesanan', icon: ClipboardList },
   { id: 'users', label: 'Pengguna', icon: Users },
   { id: 'couriers', label: 'Kurir', icon: Bike },
+  { id: 'routes', label: 'Rute', icon: MapPin },
   { id: 'payments', label: 'Pembayaran', icon: CircleDollarSign },
   { id: 'ratings', label: 'Ulasan', icon: Star }
 ];
 
-function AdminView({ view, setView, orders, users, couriers, payments, ratings, selectedOrder, selectedId, setSelectedId, token, busy, run }) {
+function AdminView({ view, setView, orders, users, couriers, payments, ratings, routes, selectedOrder, selectedId, setSelectedId, token, busy, run }) {
   return (
     <section className="panel">
       <div className="panel-heading"><div><h2>Panel administrasi</h2><p>Kelola operasional CampusGo dari satu tempat.</p></div><span className="stat-icon"><ShieldCheck size={20} /></span></div>
@@ -320,6 +324,7 @@ function AdminView({ view, setView, orders, users, couriers, payments, ratings, 
       {view === 'orders' && <AdminOrders orders={orders} couriers={couriers} selectedOrder={selectedOrder} selectedId={selectedId} setSelectedId={setSelectedId} token={token} busy={busy} run={run} />}
       {view === 'users' && <AdminUsers users={users} token={token} busy={busy} run={run} />}
       {view === 'couriers' && <AdminCouriers couriers={couriers} token={token} busy={busy} run={run} />}
+      {view === 'routes' && <AdminRoutes routes={routes} selectedOrder={selectedOrder} setSelectedId={setSelectedId} token={token} busy={busy} run={run} />}
       {view === 'payments' && <AdminPayments payments={payments} token={token} busy={busy} run={run} />}
       {view === 'ratings' && <AdminRatings ratings={ratings} token={token} busy={busy} run={run} />}
     </section>
@@ -374,6 +379,82 @@ function AdminCouriers({ couriers, token, busy, run }) {
       `Kurir ${courier.name} diperbarui.`
     )}>{courier.is_available ? 'Nonaktifkan' : 'Aktifkan'}</button></td></tr>)}
   </tbody></table></div>;
+}
+
+function AdminRoutes({ routes, selectedOrder, setSelectedId, token, busy, run }) {
+  return (
+    <div className="grid" style={{ gap: 18 }}>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>Pesanan & lokasi</th><th>Status rute</th><th>Geometri</th><th>Jarak / durasi</th></tr></thead>
+          <tbody>
+            {routes.map((route) => (
+              <AdminRouteRow
+                key={route.id}
+                route={route}
+                selected={selectedOrder?.id === route.order_id}
+                onShowMap={() => setSelectedId(route.order_id)}
+                token={token}
+                busy={busy}
+                run={run}
+              />
+            ))}
+          </tbody>
+        </table>
+        {!routes.length && <EmptyState title="Belum ada data rute" detail="Data rute akan dibuat otomatis saat pesanan baru dibuat." />}
+      </div>
+      {selectedOrder && <div>
+        <div className="panel-heading"><div><h3>Peta rute · {selectedOrder.order_code}</h3><p>{selectedOrder.pickup_address} → {selectedOrder.dropoff_address}</p></div></div>
+        <div className="map-box large"><DeliveryMap order={selectedOrder} /></div>
+      </div>}
+    </div>
+  );
+}
+
+function AdminRouteRow({ route, selected, onShowMap, token, busy, run }) {
+  const [distance, setDistance] = useState(route.distance_meters ?? '');
+  const [duration, setDuration] = useState(route.duration_seconds ?? '');
+
+  useEffect(() => {
+    setDistance(route.distance_meters ?? '');
+    setDuration(route.duration_seconds ?? '');
+  }, [route.distance_meters, route.duration_seconds]);
+
+  const saveMetrics = (event) => {
+    event.preventDefault();
+    run(() => api(`/admin/routes/${route.id}`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify({
+        distance_meters: distance === '' ? null : Number(distance),
+        duration_seconds: duration === '' ? null : Number(duration)
+      })
+    }), `Data rute ${route.order_code} disimpan.`);
+  };
+
+  return (
+    <tr>
+      <td>
+        <strong>{route.order_code}</strong>
+        <div className="route-text small">
+          <span>{route.pickup_address}</span>
+          <span>{route.dropoff_address}</span>
+        </div>
+        <button className="text-button small" onClick={onShowMap}>{selected ? 'Peta dipilih' : 'Lihat peta'}</button>
+      </td>
+      <td><Status status={route.order_status} /></td>
+      <td>{route.route_path_wkt
+        ? <details className="route-geometry"><summary>Tersimpan</summary><code>{route.route_path_wkt}</code></details>
+        : <span className="muted small">Belum tersimpan</span>}</td>
+      <td>
+        <form className="route-metric-form" onSubmit={saveMetrics}>
+          <label><span>Meter</span><input aria-label={`Jarak rute ${route.order_code}`} type="number" min="0" step="1" value={distance} onChange={(event) => setDistance(event.target.value)} /></label>
+          <label><span>Detik</span><input aria-label={`Durasi rute ${route.order_code}`} type="number" min="0" step="1" value={duration} onChange={(event) => setDuration(event.target.value)} /></label>
+          <button className="btn btn-ghost btn-small" disabled={busy}>Simpan</button>
+        </form>
+      </td>
+    </tr>
+  );
 }
 
 function AdminPayments({ payments, token, busy, run }) {

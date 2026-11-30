@@ -204,6 +204,37 @@ app.patch('/api/orders/:id/status', requireAuth, allow('courier', 'admin'), asyn
   return res.json({ message: 'Status pengiriman diperbarui.' });
 }));
 
+app.get('/api/admin/routes', requireAuth, allow('admin'), asyncRoute(async (req, res) => {
+  const [routes] = await pool.execute(
+    `SELECT r.id, r.order_id, r.distance_meters, r.duration_seconds,
+      ST_AsText(r.route_path) AS route_path_wkt, r.created_at, r.updated_at,
+      o.order_code, o.status AS order_status, o.pickup_address, o.dropoff_address,
+      customer.name AS customer_name
+     FROM delivery_routes r
+     JOIN orders o ON o.id = r.order_id
+     JOIN users customer ON customer.id = o.customer_id
+     ORDER BY r.updated_at DESC`
+  );
+  return res.json({ routes });
+}));
+
+app.patch('/api/admin/routes/:id', requireAuth, allow('admin'), asyncRoute(async (req, res) => {
+  const { distance_meters, duration_seconds } = req.body;
+  const validMetric = (value) => value === null || (
+    value !== '' && Number.isSafeInteger(Number(value)) && Number(value) >= 0
+  );
+  if (!validMetric(distance_meters) || !validMetric(duration_seconds)) {
+    return res.status(400).json({ message: 'Jarak dan durasi harus berupa bilangan bulat nol atau lebih.' });
+  }
+  const [routes] = await pool.execute('SELECT id FROM delivery_routes WHERE id = ?', [req.params.id]);
+  if (!routes[0]) return res.status(404).json({ message: 'Rute tidak ditemukan.' });
+  await pool.execute(
+    'UPDATE delivery_routes SET distance_meters = ?, duration_seconds = ? WHERE id = ?',
+    [distance_meters === null ? null : Number(distance_meters), duration_seconds === null ? null : Number(duration_seconds), req.params.id]
+  );
+  return res.json({ message: 'Data rute diperbarui.' });
+}));
+
 app.get('/api/couriers', requireAuth, allow('admin'), asyncRoute(async (req, res) => {
   const [couriers] = await pool.execute(
     `SELECT c.id, c.user_id, u.name, u.email, u.phone, c.is_available, c.rating
