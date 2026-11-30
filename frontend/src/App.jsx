@@ -5,6 +5,7 @@ import {
   Star, Users
 } from 'lucide-react';
 import DeliveryMap from './components/DeliveryMap.jsx';
+import CampusGoLogo from './components/CampusGoLogo.jsx';
 import { api } from './api.js';
 
 const initialPoint = { lat: -6.914744, lng: 107.60981 };
@@ -132,7 +133,7 @@ function App() {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div className="brand"><span className="brand-mark"><Bike size={23} strokeWidth={2.8} /></span><span>Campus<span>Go</span></span></div>
+        <CampusGoLogo />
         <div className="topbar-actions">
           <div className="user-chip"><span className="avatar">{user.name?.slice(0, 1).toUpperCase()}</span><span>{user.name}<span className="muted small"> · {roleName(user.role)}</span></span></div>
           <button className="btn btn-ghost btn-small" onClick={logout} aria-label="Keluar"><LogOut size={17} /> Keluar</button>
@@ -549,7 +550,7 @@ function AuthPage({ onAuthenticated }) {
   return (
     <div className="auth-page">
       <section className="auth-hero">
-        <div className="brand"><span className="brand-mark"><Bike size={23} strokeWidth={2.8} /></span><span>Campus<span>Go</span></span></div>
+        <CampusGoLogo className="campusgo-logo-hero" />
         <div className="auth-copy"><div className="eyebrow">Antar dekat, tumbuh bersama</div><h1>Kirim cepat.<br />Tetap dekat.</h1><p>Layanan kurir lokal untuk kebutuhan mahasiswa, pengajar, dan usaha sekitar kampus.</p></div>
         <div className="footer-note">Dari kampus, untuk sekitar kampus. 🧡</div>
       </section>

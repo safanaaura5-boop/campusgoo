@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="campusgo" x1="5" y1="5" x2="43" y2="43" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffc629"/>
+      <stop offset="1" stop-color="#f47721"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="44" height="44" rx="16" fill="url(#campusgo)"/>
+  <path d="M24 39s-11-9.4-11-19a11 11 0 1 1 22 0c0 9.6-11 19-11 19Z" fill="#fff"/>
+  <circle cx="24" cy="20" r="4" fill="#f47721"/>
+  <path d="M17.5 29.5h5l4-7h4m-2-3 2 3 3.5-.5" fill="none" stroke="#c65a13" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"/>
+</svg>
