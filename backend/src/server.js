@@ -257,14 +257,18 @@ app.get('/api/spatial/nearby', requireAuth, asyncRoute(async (req, res) => {
     return res.status(400).json({ message: 'Tentukan koordinat valid dan radius antara 0,1 sampai 50 km.' });
   }
   const searchBounds = radiusBoundsWkt(latitude, longitude, radiusKm);
+  const targetWkt = `POINT(${longitude} ${latitude})`;
   const [results] = await pool.execute(
     `WITH target AS (
-       SELECT ST_SRID(POINT(?, ?), 4326) AS location
+       SELECT ST_GeomFromText(?, 4326, 'axis-order=long-lat') AS location
      )
-     SELECT nearby.entity_type, nearby.id, nearby.name, nearby.availability, nearby.distance_meters
+     SELECT nearby.entity_type, nearby.id, nearby.name, nearby.availability,
+       nearby.location_lat, nearby.location_lng, nearby.distance_meters
      FROM (
        SELECT 'courier' AS entity_type, c.id, u.name,
          IF(c.is_available, 'available', 'busy') AS availability,
+         ST_Latitude(c.current_location) AS location_lat,
+         ST_Longitude(c.current_location) AS location_lng,
          ST_Distance_Sphere(c.current_location, target.location) AS distance_meters
        FROM couriers c
        JOIN users u ON u.id = c.user_id AND u.is_active = 1
@@ -276,6 +280,8 @@ app.get('/api/spatial/nearby', requireAuth, asyncRoute(async (req, res) => {
        UNION ALL
        SELECT 'partner' AS entity_type, ps.id, u.name,
          ps.verification_status AS availability,
+         ST_Latitude(ps.service_location) AS location_lat,
+         ST_Longitude(ps.service_location) AS location_lng,
          ST_Distance_Sphere(ps.service_location, target.location) AS distance_meters
        FROM partner_services ps
        JOIN users u ON u.id = ps.user_id AND u.is_active = 1
@@ -288,12 +294,49 @@ app.get('/api/spatial/nearby', requireAuth, asyncRoute(async (req, res) => {
      ) AS nearby
      WHERE nearby.distance_meters <= ?
      ORDER BY nearby.distance_meters ASC, nearby.name ASC`,
-    [longitude, latitude, searchBounds, searchBounds, radiusKm * 1000]
+    [targetWkt, searchBounds, searchBounds, radiusKm * 1000]
   );
   return res.json({
     origin: { lat: latitude, lng: longitude },
     radius_km: radiusKm,
     results: results.map((item) => ({ ...item, distance_meters: Number(item.distance_meters) }))
+  });
+}));
+
+app.get('/api/spatial/distance', requireAuth, asyncRoute(async (req, res) => {
+  const { from_lat, from_lng, to_lat, to_lng } = req.query;
+  if (
+    !validCoordinate(from_lat, -90, 90) ||
+    !validCoordinate(from_lng, -180, 180) ||
+    !validCoordinate(to_lat, -90, 90) ||
+    !validCoordinate(to_lng, -180, 180)
+  ) {
+    return res.status(400).json({ message: 'Titik asal dan tujuan harus memiliki koordinat yang valid.' });
+  }
+  const origin = { lat: Number(from_lat), lng: Number(from_lng) };
+  const destination = { lat: Number(to_lat), lng: Number(to_lng) };
+  const originWkt = `POINT(${origin.lng} ${origin.lat})`;
+  const destinationWkt = `POINT(${destination.lng} ${destination.lat})`;
+  const routeWkt = `LINESTRING(${origin.lng} ${origin.lat}, ${destination.lng} ${destination.lat})`;
+  const [[measurement]] = await pool.execute(
+    `SELECT ST_Distance_Sphere(
+       ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
+       ST_GeomFromText(?, 4326, 'axis-order=long-lat')
+     ) AS distance_meters,
+     ST_AsGeoJSON(ST_GeomFromText(?, 4326, 'axis-order=long-lat')) AS geojson`,
+    [originWkt, destinationWkt, routeWkt]
+  );
+  const distanceMeters = Number(measurement.distance_meters);
+  return res.json({
+    origin,
+    destination,
+    distance_meters: distanceMeters,
+    distance_km: distanceMeters / 1000,
+    route: {
+      type: 'Feature',
+      geometry: typeof measurement.geojson === 'string' ? JSON.parse(measurement.geojson) : measurement.geojson,
+      properties: { distance_meters: distanceMeters, distance_km: distanceMeters / 1000 }
+    }
   });
 }));
 

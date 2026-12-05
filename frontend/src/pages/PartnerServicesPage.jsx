@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { MapPin, Save, ShieldCheck } from 'lucide-react';
 import MapViewer from '../components/MapViewer.jsx';
+import SpatialRouteExplorer from '../components/SpatialRouteExplorer.jsx';
 import { apiRequest } from '../api.js';
+import { useAuth } from '../auth/AuthContext.jsx';
 
 const mapLocation = (service) => service?.location_lat == null || service?.location_lng == null
   ? null
@@ -9,6 +11,7 @@ const mapLocation = (service) => service?.location_lat == null || service?.locat
 const verificationLabels = { pending: 'Menunggu verifikasi', approved: 'Terverifikasi', rejected: 'Perlu diperbaiki' };
 
 export default function PartnerServicesPage() {
+  const { user } = useAuth();
   const [service, setService] = useState(null);
   const [zones, setZones] = useState(null);
   const [form, setForm] = useState({ service_name: '', description: '', service_area: '' });
@@ -72,9 +75,18 @@ export default function PartnerServicesPage() {
         </form>
         <div>
           <div className="section-heading"><span className="section-icon"><MapPin size={20} /></span><div><h2>Lokasi layanan saya</h2><p>Klik peta untuk memperbarui titik layanan.</p></div></div>
-          <MapViewer pickup={location || undefined} zones={zones} pointMode="pickup" onMapClick={setLocation} className="profile-map" />
+          <MapViewer center={location || undefined} pickup={location || undefined} zones={zones} pointMode="pickup" onMapClick={setLocation} className="profile-map" />
         </div>
       </section>
+      <SpatialRouteExplorer
+        user={user}
+        zones={zones}
+        extraLocations={location ? [{
+          courier_id: `own-service-${service?.id}`,
+          full_name: `${service?.service_name || 'Layanan saya'} · lokasi`,
+          current_location: location
+        }] : []}
+      />
     </div>
   );
 }

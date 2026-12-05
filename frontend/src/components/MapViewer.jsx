@@ -51,8 +51,10 @@ function bindFeaturePopup(feature, layer) {
 }
 
 function pinIcon(type, label, vehicleType) {
-  const colors = { pickup: '#db8a13', destination: '#25835a', courier: '#f47721' };
-  const glyph = type === 'courier' ? vehicleType === 'MOTORCYCLE' ? '🛵' : '🚲' : type === 'pickup' ? 'A' : 'B';
+  const colors = { pickup: '#db8a13', destination: '#25835a', courier: '#f47721', partner: '#6f59a5' };
+  const glyph = type === 'courier'
+    ? vehicleType === 'MOTORCYCLE' ? '🛵' : vehicleType === 'BICYCLE' ? '🚲' : 'K'
+    : type === 'partner' ? 'M' : type === 'pickup' ? 'A' : 'B';
   return L.divIcon({
     className: 'campus-map-marker-shell',
     html: `<span class="campus-map-marker marker-${type}" style="--marker-color:${colors[type] || '#f47721'}"><i>${glyph}</i></span>${label ? `<span class="campus-map-marker-label">${label}</span>` : ''}`,
@@ -71,15 +73,29 @@ function MapClickHandler({ onMapClick }) {
   return null;
 }
 
-function MapViewport({ points }) {
+function MapViewport({ points, center, pickup, destination }) {
   const map = useMap();
   const pointKey = points.map((point) => `${point.lat},${point.lng}`).join(';');
+  const routeKey = pickup && destination
+    ? `${pickup.lat},${pickup.lng};${destination.lat},${destination.lng}`
+    : '';
 
   useEffect(() => {
     map.invalidateSize();
+    if (pickup && destination) {
+      map.fitBounds(
+        L.latLngBounds([[pickup.lat, pickup.lng], [destination.lat, destination.lng]]).pad(0.35),
+        { maxZoom: 16, animate: false }
+      );
+      return;
+    }
+    if (center) {
+      map.setView([center.lat, center.lng], 16, { animate: false });
+      return;
+    }
     const bounds = points.length ? L.latLngBounds(points.map((point) => [point.lat, point.lng])) : campusBounds;
     map.fitBounds(bounds.pad(points.length > 1 ? 0.24 : 0.5), { maxZoom: 16, animate: false });
-  }, [map, pointKey]);
+  }, [map, pointKey, routeKey, center?.lat, center?.lng, pickup?.lat, pickup?.lng, destination?.lat, destination?.lng]);
 
   return null;
 }
@@ -87,6 +103,7 @@ function MapViewport({ points }) {
 export default function MapViewer({
   pickup,
   destination,
+  center,
   routeGeometry = [],
   couriers = [],
   zones,
@@ -121,8 +138,8 @@ export default function MapViewer({
       {tileUnavailable && <div className="map-offline"><WifiOff size={15} /> Offline · peta tetap fokus di area kampus</div>}
       <MapContainer
         className="leaflet-map"
-        center={[CAMPUS_CENTER.lat, CAMPUS_CENTER.lng]}
-        zoom={15}
+        center={[center?.lat ?? CAMPUS_CENTER.lat, center?.lng ?? CAMPUS_CENTER.lng]}
+        zoom={16}
         minZoom={12}
         maxZoom={19}
         maxBounds={campusBounds.pad(1)}
@@ -135,14 +152,14 @@ export default function MapViewer({
           eventHandlers={{ tileerror: () => setTileUnavailable(true), tileload: () => setTileUnavailable(!navigator.onLine) }}
         />
         <MapClickHandler onMapClick={onMapClick} />
-        <MapViewport points={points} />
+        <MapViewport points={points} center={center} pickup={pickup} destination={destination} />
         {zones?.features?.length > 0 && <GeoJSON data={zones} style={zoneStyle} onEachFeature={bindFeaturePopup} />}
         {routes?.features?.length > 0 && <GeoJSON data={routes} style={routeStyle} onEachFeature={bindFeaturePopup} />}
         {pickup && <Marker position={[pickup.lat, pickup.lng]} icon={pinIcon('pickup')}><Popup>Titik penjemputan</Popup></Marker>}
         {destination && <Marker position={[destination.lat, destination.lng]} icon={pinIcon('destination')}><Popup>Titik tujuan</Popup></Marker>}
         {routeGeometry.length > 1 && <Polyline positions={routeGeometry} pathOptions={{ color: '#f47721', weight: 5, opacity: 0.9, dashArray: '9 7' }} />}
         {couriers.map((courier) => (
-          <Marker key={courier.courier_id} position={[courier.current_location.lat, courier.current_location.lng]} icon={pinIcon('courier', '', courier.vehicle_type)}>
+          <Marker key={courier.courier_id} position={[courier.current_location.lat, courier.current_location.lng]} icon={pinIcon(courier.marker_type || 'courier', '', courier.vehicle_type)}>
             <Popup>{courier.full_name} · {courier.vehicle_type === 'BICYCLE' ? 'Sepeda' : 'Sepeda motor'}</Popup>
           </Marker>
         ))}

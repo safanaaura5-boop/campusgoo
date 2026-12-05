@@ -1,6 +1,6 @@
 # CampusGo
 
-CampusGo is a React + Vite application backed by an Express REST API and MySQL. Authentication uses signed JWTs, and page access and personal records are scoped by the signed-in account and role.
+CampusGo is a React + Vite frontend backed by an Express REST API and MySQL. The database is the source of truth for account locations, partner services, campus zones, delivery routes, and distance calculations. Authentication uses signed JWTs, and page access and personal records are scoped by the signed-in account and role.
 
 ## Database setup
 
@@ -36,14 +36,45 @@ After login, users are redirected to their role dashboard. Frontend protected ro
 
 Courier accounts are the provider/partner role in this schema. New couriers receive an editable draft service record and require Admin approval. OpenStreetMap tiles require an internet connection.
 
+## Spasial: tabel dan geometri
+
+The schema and migrations in `backend/sql/` use native MySQL Spatial columns (longitude/latitude coordinates in SRID 4326):
+
+- `users.location_point`: account profile `POINT`.
+- `couriers.current_location`: courier `POINT`, updated by the courier.
+- `partner_services.service_location`: the provider's service `POINT`.
+- `campus_zones.boundary`: campus service-area `POLYGON`.
+- `delivery_routes.route_geometry`: order `LINESTRING`, with its distance and duration metadata.
+
+Geometries indexed for spatial lookup are `NOT NULL` and have MySQL `SPATIAL INDEX` entries. Seed and migration WKT explicitly specify `axis-order=long-lat`; API-created geometries follow the same order. GeoJSON follows the standard `[longitude, latitude]` order.
+
+`ST_Distance_Sphere` calculates spherical distance in SQL (meters), `ST_Contains` checks whether a point is inside a campus polygon, `ST_AsGeoJSON` serializes boundaries/routes for Leaflet, and `MBRContains` narrows nearby candidates using the spatial indexes before exact distance filtering. `/api/spatial/distance` returns a two-point `LINESTRING` GeoJSON from the saved account location to a selected destination. This is a straight-line measurement, not road-network navigation.
+
+## Peta pengguna dan pemilihan tujuan
+
+The Profile page, Partner Services page, and Admin dashboard include a route explorer centered on the signed-in account's saved location. Nearby approved partners and couriers can be selected from a 1/3/5 km radius list; clicking the map also selects an arbitrary destination. The explorer requests the distance and route from the backend, then displays the database distance in meters and kilometers, plus the GeoJSON line and campus polygon overlays.
+
+The profile editor can set its own location by clicking the map or using browser GPS. GPS permission denial, timeout, API errors, loading requests, and an empty nearby result each have visible UI states. If the account has no saved coordinates, the route explorer identifies that it is temporarily using the campus fallback point. OpenStreetMap tiles need internet access; the coordinate-based map remains available when tiles cannot load.
+
+## Demo accounts
+
+Import the SQL seed, then sign in using any of the following accounts. The seeded password for each is `password`.
+
+| Role | Email | Demo identity |
+| --- | --- | --- |
+| Admin | `admin@campusgo.test` | Admin CampusGo |
+| Customer | `customer@campusgo.test` | Nadia Putri |
+| Courier / Mitra | `courier@campusgo.test` | Raka Pratama |
+
+These are local demonstration credentials only. Change or remove them before exposing the installation to a network.
+
 ## MySQL Spatial API
 
-- `GET /api/spatial/nearby?lat=-6.914744&lng=107.60981&radius_km=3` returns verified partners and couriers ordered by database-calculated `ST_Distance_Sphere` distance. An MBR bounding rectangle narrows candidates through the point spatial indexes before exact spherical distance filtering. Radius can be any value from 0.1 to 50 km; the Admin UI provides 1, 3, and 5 km presets.
+- `GET /api/spatial/nearby?lat=-6.914744&lng=107.60981&radius_km=3` returns verified partners and couriers ordered by database-calculated `ST_Distance_Sphere` distance, including each result's coordinates for map selection. An MBR bounding rectangle narrows candidates through the point spatial indexes before exact spherical distance filtering. Radius can be any value from 0.1 to 50 km; the UI provides 1, 3, and 5 km presets.
+- `GET /api/spatial/distance?from_lat=...&from_lng=...&to_lat=...&to_lng=...` returns the database distance in meters/kilometers and the straight-line route as GeoJSON.
 - `GET /api/spatial/zones` returns active campus boundaries as a GeoJSON FeatureCollection.
 - `GET /api/spatial/zones/:id/contains?lat=...&lng=...` checks a point using MySQL `ST_Contains` and returns the polygon GeoJSON.
 - `GET /api/orders/:id/route` returns a LINESTRING GeoJSON only when the authenticated account owns the order or is its assigned courier; Admin can inspect every route.
 - `GET /api/admin/overview` returns Admin-only POINT records and zone/route GeoJSON used to render the geospatial dashboard.
 
 MySQL geometry columns use SRID 4326 and are `NOT NULL` where a spatial index is defined. New accounts start at the campus fallback point and can update their profile/service points from the map or browser GPS.
-
-The SQL seed includes local demo accounts `admin@campusgo.test`, `customer@campusgo.test`, and `courier@campusgo.test` (password: `password`). Change these credentials before using the installation outside local development.

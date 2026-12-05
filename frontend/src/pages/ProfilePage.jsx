@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { LocateFixed, MapPin, Save } from 'lucide-react';
 import MapViewer from '../components/MapViewer.jsx';
+import SpatialRouteExplorer from '../components/SpatialRouteExplorer.jsx';
 import { apiRequest } from '../api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 
@@ -15,6 +16,7 @@ export default function ProfilePage() {
   const [zones, setZones] = useState(null);
   const [zoneCheck, setZoneCheck] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [locating, setLocating] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
@@ -51,9 +53,21 @@ export default function ProfilePage() {
       setError('Browser ini tidak mendukung akses GPS.');
       return;
     }
+    setLocating(true);
     navigator.geolocation.getCurrentPosition(
-      ({ coords }) => setLocation({ lat: coords.latitude, lng: coords.longitude }),
-      (geoError) => setError(`Lokasi tidak dapat diambil: ${geoError.message}`),
+      ({ coords }) => {
+        setLocation({ lat: coords.latitude, lng: coords.longitude });
+        setLocating(false);
+      },
+      (geoError) => {
+        const reason = geoError.code === geoError.PERMISSION_DENIED
+          ? 'Izin lokasi ditolak. Izinkan akses lokasi di pengaturan browser atau pilih titik langsung pada peta.'
+          : geoError.code === geoError.TIMEOUT
+            ? 'Permintaan lokasi melewati batas waktu. Coba lagi atau pilih titik langsung pada peta.'
+            : `Lokasi tidak dapat diambil: ${geoError.message}`;
+        setError(reason);
+        setLocating(false);
+      },
       { enableHighAccuracy: true, timeout: 10000 }
     );
   };
@@ -91,7 +105,7 @@ export default function ProfilePage() {
           <label className="field-label">Nomor telepon<input name="phone" value={form.phone} onChange={updateField} maxLength={30} /></label>
           <div className="location-coordinate">
             <span>{location ? `${location.lat.toFixed(6)}, ${location.lng.toFixed(6)}` : 'Belum memilih titik lokasi'}</span>
-            <button className="button-secondary compact" type="button" onClick={useGps}><LocateFixed size={15} /> Gunakan GPS</button>
+            <button className="button-secondary compact" type="button" onClick={useGps} disabled={locating}><LocateFixed size={15} />{locating ? 'Mencari lokasi…' : 'Gunakan GPS'}</button>
           </div>
           {zoneCheck?.loading && <div className="zone-membership pending" role="status">Memeriksa titik lokasi di dalam zona kampus…</div>}
           {zoneCheck?.contains !== undefined && <div className={`zone-membership ${zoneCheck.contains ? 'inside' : 'outside'}`} role="status">
@@ -102,10 +116,11 @@ export default function ProfilePage() {
         </form>
         <div>
           <div className="section-heading"><span className="section-icon"><MapPin size={20} /></span><div><h2>Titik lokasi saya</h2><p>Klik peta untuk memilih atau memindahkan penanda.</p></div></div>
-          <MapViewer pickup={location || undefined} zones={zones} pointMode="pickup" onMapClick={setLocation} className="profile-map" />
+          <MapViewer center={location || undefined} pickup={location || undefined} zones={zones} pointMode="pickup" onMapClick={setLocation} className="profile-map" />
           <p className="muted map-hint">Titik ini disimpan pada profil Anda, bukan ke profil pengguna lain.</p>
         </div>
       </section>
+      <SpatialRouteExplorer user={user} zones={zones} />
     </div>
   );
 }
