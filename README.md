@@ -1,8 +1,22 @@
 # CampusGo
 
-CampusGo is a responsive campus-area courier simulation. The current website is a self-contained React + Vite + Tailwind app backed by a relational mock database in browser `localStorage`; it does not require the Express API, a Google Maps key, or a database server to run the new demo flows.
+CampusGo is a React + Vite application backed by an Express REST API and MySQL. Authentication uses signed JWTs, and page access and personal records are scoped by the signed-in account and role.
 
-## Run the website
+## Database setup
+
+Import `backend/sql/campusgo.sql` into MySQL/Laragon for a new database. If you already imported the older API schema, select that database (for example `campusgo_local`) and run `backend/sql/auth-profile-migration.sql`, then `backend/sql/geospatial-migration.sql`, once each. The migrations preserve existing records, populate missing campus coordinates, add the spatial indexes, and create the campus polygon zone.
+
+Copy `backend/.env.example` to `backend/.env`, set a private random `JWT_SECRET`, and check the database connection values. Do not commit `.env`.
+
+## Run locally
+
+In separate terminals:
+
+```powershell
+cd backend
+npm install
+npm run dev
+```
 
 ```powershell
 cd frontend
@@ -10,15 +24,26 @@ npm install
 npm run dev
 ```
 
-Open the Vite URL (normally `http://localhost:5173`). Change roles using the role switcher in the header. Demo data remains in this browser between refreshes; use **Reset data demo** to restore the initial state.
+The API listens on `http://localhost:4000`; Vite normally serves `http://localhost:5173`. Configure `VITE_API_URL` in `frontend/.env` if the API uses another address.
 
-## Frontend structure
+## Roles and account pages
 
-- `frontend/src/components/`: navbar/role switcher, Leaflet map, order cards, courier selector, status badges, and rating modal.
-- `frontend/src/pages/`: customer booking/tracking, courier dashboard, and admin geospatial/database inspector.
-- `frontend/src/data/mockDatabase.js`: six related sample tables with campus locations, three couriers, sample orders, routes, payments, and a rating.
-- `frontend/src/utils/`: Rupiah/date formatting, Haversine distance, delivery estimates, route geometry, and nearest available courier selection.
+- **Customer / Mahasiswa:** own profile and map location; own order activity.
+- **Courier / Mitra:** own profile, own order activity, and own service details/location.
+- **Admin:** all-user spatial overview and partner verification.
 
-OpenStreetMap tiles need internet access. If the browser is offline, the map remains centered on the campus fallback coordinates; cached browser tiles may still appear.
+After login, users are redirected to their role dashboard. Frontend protected routes improve navigation, while Express verifies the JWT, reloads the account's active state and role from MySQL on every protected request, and scopes personal endpoints using that account's user ID. Admin accounts must be provisioned by an administrator; public registration only creates customer or courier accounts.
 
-The separate `backend` folder and `backend/sql/campusgo.sql` are retained from the MySQL/JWT implementation and are not used by the local mock simulation.
+Courier accounts are the provider/partner role in this schema. New couriers receive an editable draft service record and require Admin approval. OpenStreetMap tiles require an internet connection.
+
+## MySQL Spatial API
+
+- `GET /api/spatial/nearby?lat=-6.914744&lng=107.60981&radius_km=3` returns verified partners and couriers ordered by database-calculated `ST_Distance_Sphere` distance. An MBR bounding rectangle narrows candidates through the point spatial indexes before exact spherical distance filtering. Radius can be any value from 0.1 to 50 km; the Admin UI provides 1, 3, and 5 km presets.
+- `GET /api/spatial/zones` returns active campus boundaries as a GeoJSON FeatureCollection.
+- `GET /api/spatial/zones/:id/contains?lat=...&lng=...` checks a point using MySQL `ST_Contains` and returns the polygon GeoJSON.
+- `GET /api/orders/:id/route` returns a LINESTRING GeoJSON only when the authenticated account owns the order or is its assigned courier; Admin can inspect every route.
+- `GET /api/admin/overview` returns Admin-only POINT records and zone/route GeoJSON used to render the geospatial dashboard.
+
+MySQL geometry columns use SRID 4326 and are `NOT NULL` where a spatial index is defined. New accounts start at the campus fallback point and can update their profile/service points from the map or browser GPS.
+
+The SQL seed includes local demo accounts `admin@campusgo.test`, `customer@campusgo.test`, and `courier@campusgo.test` (password: `password`). Change these credentials before using the installation outside local development.

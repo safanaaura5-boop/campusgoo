@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import L from 'leaflet';
-import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet';
+import { GeoJSON, MapContainer, Marker, Polyline, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import { MapPin, WifiOff } from 'lucide-react';
 import { CAMPUS_CENTER } from '../data/mockDatabase.js';
 import 'leaflet/dist/leaflet.css';
@@ -9,6 +9,46 @@ const campusBounds = L.latLngBounds(
   [CAMPUS_CENTER.lat - 0.012, CAMPUS_CENTER.lng - 0.012],
   [CAMPUS_CENTER.lat + 0.012, CAMPUS_CENTER.lng + 0.012]
 );
+const zoneStyle = {
+  color: '#b8740b',
+  weight: 2,
+  dashArray: '7 5',
+  fillColor: '#ffc629',
+  fillOpacity: 0.13
+};
+const routeStyle = {
+  color: '#f47721',
+  weight: 4,
+  opacity: 0.78,
+  dashArray: '8 6'
+};
+
+function geoJsonPoints(...collections) {
+  const points = [];
+  const visit = (coordinates) => {
+    if (!Array.isArray(coordinates)) return;
+    if (typeof coordinates[0] === 'number' && typeof coordinates[1] === 'number') {
+      points.push({ lat: coordinates[1], lng: coordinates[0] });
+      return;
+    }
+    coordinates.forEach(visit);
+  };
+  collections.forEach((collection) => collection?.features?.forEach((feature) => visit(feature.geometry?.coordinates)));
+  return points;
+}
+
+function bindFeaturePopup(feature, layer) {
+  const name = feature.properties?.zone_name || feature.properties?.order_code || 'Geometri CampusGo';
+  const details = feature.properties?.description || feature.properties?.order_status || '';
+  const content = document.createElement('div');
+  const title = document.createElement('strong');
+  title.textContent = name;
+  content.append(title);
+  if (details) {
+    content.append(document.createElement('br'), document.createTextNode(details));
+  }
+  layer.bindPopup(content);
+}
 
 function pinIcon(type, label, vehicleType) {
   const colors = { pickup: '#db8a13', destination: '#25835a', courier: '#f47721' };
@@ -49,6 +89,8 @@ export default function MapViewer({
   destination,
   routeGeometry = [],
   couriers = [],
+  zones,
+  routes,
   pointMode,
   onMapClick,
   className = ''
@@ -58,8 +100,9 @@ export default function MapViewer({
     pickup,
     destination,
     ...routeGeometry.map(([lat, lng]) => ({ lat, lng })),
-    ...couriers.map((courier) => courier.current_location)
-  ].filter(Boolean), [pickup, destination, routeGeometry, couriers]);
+    ...couriers.map((courier) => courier.current_location),
+    ...geoJsonPoints(zones, routes)
+  ].filter(Boolean), [pickup, destination, routeGeometry, couriers, zones, routes]);
 
   useEffect(() => {
     const markOnline = () => setTileUnavailable(false);
@@ -93,6 +136,8 @@ export default function MapViewer({
         />
         <MapClickHandler onMapClick={onMapClick} />
         <MapViewport points={points} />
+        {zones?.features?.length > 0 && <GeoJSON data={zones} style={zoneStyle} onEachFeature={bindFeaturePopup} />}
+        {routes?.features?.length > 0 && <GeoJSON data={routes} style={routeStyle} onEachFeature={bindFeaturePopup} />}
         {pickup && <Marker position={[pickup.lat, pickup.lng]} icon={pinIcon('pickup')}><Popup>Titik penjemputan</Popup></Marker>}
         {destination && <Marker position={[destination.lat, destination.lng]} icon={pinIcon('destination')}><Popup>Titik tujuan</Popup></Marker>}
         {routeGeometry.length > 1 && <Polyline positions={routeGeometry} pathOptions={{ color: '#f47721', weight: 5, opacity: 0.9, dashArray: '9 7' }} />}
