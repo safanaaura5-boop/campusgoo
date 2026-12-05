@@ -23,14 +23,18 @@ export const roleLabels = {
 
 export const orderStatusLabels = {
   pending: 'Menunggu kurir',
+  accepted: 'Order diterima',
   assigned: 'Kurir ditugaskan',
   picked_up: 'Sudah dijemput',
   in_transit: 'Dalam perjalanan',
+  completed: 'Pengantaran selesai',
   delivered: 'Terkirim',
   cancelled: 'Dibatalkan',
   PENDING: 'Menunggu kurir',
+  ACCEPTED: 'Order diterima',
   ASSIGNED: 'Kurir ditugaskan',
   PICKED_UP: 'Sudah dijemput',
+  COMPLETED: 'Pengantaran selesai',
   DELIVERED: 'Terkirim',
   CANCELLED: 'Dibatalkan'
 };

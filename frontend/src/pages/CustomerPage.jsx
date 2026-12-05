@@ -1,192 +1,188 @@
-import { useMemo, useState } from 'react';
-import { ArrowRight, Clock3, LocateFixed, MapPin, PackagePlus, Route, Star } from 'lucide-react';
-import CourierSelector from '../components/CourierSelector.jsx';
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp, MapPin, PackagePlus, Route } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { apiRequest } from '../api.js';
+import { useAuth } from '../auth/AuthContext.jsx';
 import MapViewer from '../components/MapViewer.jsx';
-import OrderCard from '../components/OrderCard.jsx';
-import RatingModal from '../components/RatingModal.jsx';
-import StatusBadge from '../components/StatusBadge.jsx';
-import { campusLocations } from '../data/mockDatabase.js';
-import { estimateDeliveryFee, estimateDurationMinutes, generateRouteGeometry, haversineDistanceKm } from '../utils/geo.js';
+import { CAMPUS_CENTER } from '../data/mockDatabase.js';
 import { formatRupiah, paymentMethodLabels } from '../utils/formatters.js';
 
-const initialPickup = campusLocations[0];
-const initialDestination = campusLocations[2];
+const initialPoint = { lat: CAMPUS_CENTER.lat, lng: CAMPUS_CENTER.lng };
+const formatDuration = (seconds) => {
+  const minutes = Math.ceil(Number(seconds || 0) / 60);
+  return minutes < 60 ? `${minutes} menit` : `${Math.floor(minutes / 60)} jam ${minutes % 60} menit`;
+};
 
-export default function CustomerPage({ database, user, page, selectedOrderId, setSelectedOrderId, onCreateOrder, onAdvanceTracking, onRateOrder, onCancelOrder }) {
-  const [description, setDescription] = useState('Flashdisk & Hardcopy Tugas di Kos');
-  const [pickup, setPickup] = useState(initialPickup);
-  const [destination, setDestination] = useState(initialDestination);
+export default function CustomerPage() {
+  const { user } = useAuth();
+  const savedLocation = user.location_lat == null || user.location_lng == null
+    ? initialPoint
+    : { lat: Number(user.location_lat), lng: Number(user.location_lng) };
+  const [pickup, setPickup] = useState(savedLocation);
+  const [destination, setDestination] = useState({ lat: savedLocation.lat + 0.0012, lng: savedLocation.lng + 0.001 });
+  const [pickupAddress, setPickupAddress] = useState('Lokasi saya, area Kampus UBB');
+  const [destinationAddress, setDestinationAddress] = useState('Tujuan di sekitar Kampus UBB');
+  const [itemDescription, setItemDescription] = useState('');
   const [pointMode, setPointMode] = useState('pickup');
+  const [services, setServices] = useState([]);
+  const [serviceId, setServiceId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('E_WALLET');
-  const [selectedCourierId, setSelectedCourierId] = useState(null);
-  const [ratingOrder, setRatingOrder] = useState(null);
-  const [notice, setNotice] = useState('');
+  const [zones, setZones] = useState(null);
+  const [measurement, setMeasurement] = useState(null);
+  const [loadingServices, setLoadingServices] = useState(true);
+  const [measuring, setMeasuring] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
 
-  const distance = haversineDistanceKm(pickup.location, destination.location);
-  const availableCouriers = database.couriers.filter((courier) => courier.availability_status === 'AVAILABLE');
-  const nearest = availableCouriers
-    .map((courier) => ({ courier, distance: haversineDistanceKm(courier.current_location, pickup.location) }))
-    .sort((a, b) => a.distance - b.distance)[0]?.courier;
-  const manuallySelectedCourier = database.couriers.find((courier) => courier.courier_id === selectedCourierId && courier.availability_status === 'AVAILABLE');
-  const matchedCourier = manuallySelectedCourier || nearest;
-  const fee = estimateDeliveryFee(distance, matchedCourier?.vehicle_type);
-  const duration = estimateDurationMinutes(distance, matchedCourier?.vehicle_type);
-  const routeGeometry = useMemo(() => generateRouteGeometry(pickup.location, destination.location), [pickup, destination]);
-  const orders = database.orders.filter((order) => order.customer_id === user.user_id).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-  const selectedOrder = orders.find((order) => order.order_id === selectedOrderId) || orders[0];
-  const selectedRoute = selectedOrder && database.delivery_routes.find((route) => route.order_id === selectedOrder.order_id);
-  const selectedPayment = selectedOrder && database.payments.find((payment) => payment.order_id === selectedOrder.order_id);
-  const trackingCourier = selectedOrder && database.couriers.find((courier) => courier.courier_id === selectedOrder.courier_id);
-  const selectedCourierUser = trackingCourier && database.users.find((item) => item.user_id === trackingCourier.user_id);
-  const ratingCourier = ratingOrder && database.couriers.find((courier) => courier.courier_id === ratingOrder.courier_id);
-  const ratingCourierUser = ratingCourier && database.users.find((item) => item.user_id === ratingCourier.user_id);
+  useEffect(() => {
+    let active = true;
+    Promise.all([apiRequest('/partner/services'), apiRequest('/spatial/zones')])
+      .then(([{ services: available }, { zones: zoneFeatures }]) => {
+        if (!active) return;
+        setServices(available);
+        setServiceId(available[0] ? String(available[0].id) : '');
+        setZones(zoneFeatures);
+      })
+      .catch((requestError) => { if (active) setError(requestError.message); })
+      .finally(() => { if (active) setLoadingServices(false); });
+    return () => { active = false; };
+  }, []);
 
-  const setLocation = (field, name, location) => {
-    const option = {
-      name: `${name} (${location.lat.toFixed(5)}, ${location.lng.toFixed(5)})`,
-      address: `${name} (${location.lat.toFixed(5)}, ${location.lng.toFixed(5)})`,
-      location
-    };
-    if (field === 'pickup') setPickup(option);
-    else setDestination(option);
-  };
-
-  const choosePreset = (field, value) => {
-    const location = campusLocations.find((item) => item.name === value);
-    if (!location) return;
-    if (field === 'pickup') setPickup(location);
-    else setDestination(location);
-  };
-
-  const createOrder = (event) => {
-    event.preventDefault();
-    if (!description.trim()) {
-      setNotice('Deskripsi barang tidak boleh kosong.');
-      return;
-    }
-    const order = onCreateOrder({
-      customer_id: user.user_id,
-      courier_id: matchedCourier?.courier_id || null,
-      pickup_address: pickup.address,
-      destination_address: destination.address,
-      pickup_location: pickup.location,
-      destination_location: destination.location,
-      item_description: description.trim(),
-      order_status: matchedCourier ? 'ASSIGNED' : 'PENDING',
-      payment_method: paymentMethod,
-      delivery_fee: fee,
-      distance_km: distance,
-      estimated_duration: duration,
-      route_geometry: routeGeometry
+  useEffect(() => {
+    let active = true;
+    const query = new URLSearchParams({
+      from_lat: String(pickup.lat),
+      from_lng: String(pickup.lng),
+      to_lat: String(destination.lat),
+      to_lng: String(destination.lng)
     });
-    setSelectedOrderId(order.order_id);
-    setNotice(matchedCourier
-      ? `Pesanan dibuat. ${database.users.find((item) => item.user_id === matchedCourier.user_id)?.full_name} dipilih sebagai kurir terdekat.`
-      : 'Pesanan dibuat dan menunggu kurir yang tersedia.');
+    setMeasuring(true);
+    setMeasurement(null);
+    apiRequest(`/spatial/distance?${query}`)
+      .then((result) => { if (active) setMeasurement(result); })
+      .catch((requestError) => { if (active) setError(requestError.message); })
+      .finally(() => { if (active) setMeasuring(false); });
+    return () => { active = false; };
+  }, [pickup, destination]);
+
+  const routes = useMemo(() => ({
+    type: 'FeatureCollection',
+    features: measurement?.route ? [measurement.route] : []
+  }), [measurement]);
+
+  const updateMapPoint = (point) => {
+    if (pointMode === 'pickup') {
+      setPickup(point);
+      setPickupAddress(`Titik peta ${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`);
+    } else {
+      setDestination(point);
+      setDestinationAddress(`Titik peta ${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`);
+    }
+    setError('');
   };
 
-  const handleRate = ({ score, review }) => {
-    onRateOrder(ratingOrder.order_id, score, review);
-    setNotice('Terima kasih, ulasan Anda tersimpan.');
-    setRatingOrder(null);
+  const submit = async (event) => {
+    event.preventDefault();
+    setSubmitting(true);
+    setError('');
+    setMessage('');
+    try {
+      const { order } = await apiRequest('/orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          pickup_address: pickupAddress,
+          destination_address: destinationAddress,
+          item_description: itemDescription,
+          pickup_lat: pickup.lat,
+          pickup_lng: pickup.lng,
+          destination_lat: destination.lat,
+          destination_lng: destination.lng,
+          partner_service_id: Number(serviceId),
+          payment_method: paymentMethod
+        })
+      });
+      setMessage(`Pesanan ${order.order_code} dibuat. Status awal: Menunggu kurir.`);
+      setItemDescription('');
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
-    <div className="customer-layout">
-      {page !== 'tracking' && <section className="panel booking-panel">
-        <div className="section-heading"><span className="section-icon"><PackagePlus size={20} /></span><div><h2>Pesan kurir kampus</h2><p>Kirim barang dengan cepat di sekitar kampus.</p></div></div>
-        {notice && <div className="inline-notice">{notice}</div>}
-        <form className="booking-form" onSubmit={createOrder}>
-          <label className="field-label">Apa yang mau dikirim?
-            <input value={description} onChange={(event) => setDescription(event.target.value)} required maxLength={255} placeholder="Contoh: Flashdisk dan hardcopy tugas" />
+    <div className="page-stack">
+      <div className="page-title-row">
+        <div><span className="eyebrow">Layanan pelanggan</span><h1>Buat pesanan kurir</h1><p>Pilih titik jemput, tujuan, dan mitra. Jarak serta tarif dihitung oleh API spasial.</p></div>
+        <Link className="button-secondary" to="/customer/activity">Lihat pesanan saya</Link>
+      </div>
+      {error && <div className="notice error" role="alert">{error}</div>}
+      {message && <div className="notice" role="status">{message} <Link to="/customer/activity">Pantau pesanan</Link></div>}
+      <section className="panel order-booking-grid">
+        <form className="booking-form" onSubmit={submit}>
+          <div className="section-heading"><span className="section-icon"><PackagePlus size={20} /></span><div><h2>Detail pengiriman</h2><p>Pesanan baru akan berstatus menunggu kurir.</p></div></div>
+          <label className="field-label">Barang yang dikirim
+            <input value={itemDescription} onChange={(event) => setItemDescription(event.target.value)} maxLength={255} required placeholder="Contoh: Dokumen tugas dalam map" />
           </label>
+          <label className="field-label">Mitra / layanan terverifikasi
+            <select value={serviceId} onChange={(event) => setServiceId(event.target.value)} required disabled={loadingServices || !services.length}>
+              <option value="">{loadingServices ? 'Memuat layanan…' : 'Pilih layanan mitra'}</option>
+              {services.map((service) => <option key={service.id} value={service.id}>{service.service_name} · {service.partner_name}</option>)}
+            </select>
+          </label>
+          {!loadingServices && services.length === 0 && <div className="notice error">Belum ada layanan mitra yang disetujui Admin, sehingga pesanan belum dapat dibuat.</div>}
           <div className="preset-grid">
-            {[['pickup', pickup], ['destination', destination]].map(([key, value]) => (
-              <label className="field-label" key={key}>{key === 'pickup' ? 'Lokasi penjemputan' : 'Lokasi tujuan'}
-                <select value={value.name} onChange={(event) => choosePreset(key, event.target.value)}>
-                  {!campusLocations.some((location) => location.name === value.name) && <option value={value.name}>{value.name}</option>}
-                  {campusLocations.map((location) => <option key={location.name} value={location.name}>{location.name}</option>)}
-                </select>
-              </label>
-            ))}
-          </div>
-          <div className="coordinate-summary">
-            <span><MapPin size={14} /> A · {pickup.location.lat.toFixed(5)}, {pickup.location.lng.toFixed(5)}</span>
-            <ArrowRight size={15} />
-            <span><MapPin size={14} /> B · {destination.location.lat.toFixed(5)}, {destination.location.lng.toFixed(5)}</span>
+            <label className="field-label">Alamat jemput<input value={pickupAddress} onChange={(event) => setPickupAddress(event.target.value)} maxLength={255} required /></label>
+            <label className="field-label">Alamat tujuan<input value={destinationAddress} onChange={(event) => setDestinationAddress(event.target.value)} maxLength={255} required /></label>
           </div>
           <div className="map-pick-controls">
-            <span>Pilih titik langsung di peta</span>
+            <span>Pilih titik pada peta</span>
             <div>
-              <button type="button" className={`map-pick-button ${pointMode === 'pickup' ? 'active' : ''}`} onClick={() => setPointMode('pickup')}>Titik jemput</button>
-              <button type="button" className={`map-pick-button ${pointMode === 'destination' ? 'active' : ''}`} onClick={() => setPointMode('destination')}>Titik tujuan</button>
+              <button type="button" className={`map-pick-button ${pointMode === 'pickup' ? 'active' : ''}`} onClick={() => setPointMode('pickup')}><ArrowUp size={13} /> Jemput</button>
+              <button type="button" className={`map-pick-button ${pointMode === 'destination' ? 'active' : ''}`} onClick={() => setPointMode('destination')}><ArrowDown size={13} /> Tujuan</button>
             </div>
           </div>
           <MapViewer
-            pickup={pickup.location}
-            destination={destination.location}
-            routeGeometry={routeGeometry}
+            center={pickup}
+            pickup={pickup}
+            destination={destination}
+            zones={zones}
+            routes={routes}
             pointMode={pointMode}
-            onMapClick={(location) => setLocation(pointMode, 'Titik pilihan pada peta', location)}
+            onMapClick={updateMapPoint}
             className="booking-map"
           />
-          <div className="courier-select-heading"><div><h3>Kurir terdekat</h3><span>{nearest ? 'Rekomendasi berdasarkan jarak ke lokasi jemput' : 'Kurir sedang tidak tersedia'}</span></div><LocateFixed size={18} /></div>
-          <CourierSelector couriers={database.couriers} users={database.users} pickup={pickup.location} selectedCourierId={matchedCourier?.courier_id} onSelect={setSelectedCourierId} />
           <div className="preset-grid payment-fields">
             <label className="field-label">Metode pembayaran
               <select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)}>
                 {Object.entries(paymentMethodLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
               </select>
             </label>
-            <div className="estimated-cost"><span>Ongkir · {distance.toFixed(2)} km · ±{duration} menit</span><strong>{formatRupiah(fee)}</strong></div>
-          </div>
-          <button className="button-primary full-width"><PackagePlus size={18} /> Buat pesanan</button>
-        </form>
-      </section>}
-
-      <aside className={`customer-side ${page === 'tracking' ? 'tracking-only' : ''}`}>
-        <section className="panel tracking-panel">
-          <div className="section-heading"><span className="section-icon"><Route size={20} /></span><div><h2>Pesanan & pelacakan</h2><p>Lihat status perjalanan dan pembayaran.</p></div></div>
-          <div className="customer-order-list">
-            {orders.map((order) => {
-              const route = database.delivery_routes.find((item) => item.order_id === order.order_id);
-              const payment = database.payments.find((item) => item.order_id === order.order_id);
-              const courier = database.couriers.find((item) => item.courier_id === order.courier_id);
-              const courierUser = courier && database.users.find((item) => item.user_id === courier.user_id);
-              return (
-                <OrderCard
-                  key={order.order_id}
-                  order={order}
-                  route={route}
-                  payment={payment}
-                  courier={courierUser}
-                  selected={selectedOrder?.order_id === order.order_id}
-                  onSelect={() => setSelectedOrderId(order.order_id)}
-                  actions={<>
-                    <StatusBadge status={payment?.payment_status || 'PENDING'} kind="payment" />
-                    {order.order_status === 'PICKED_UP' && <button className="button-secondary compact" onClick={() => onAdvanceTracking(order.order_id)}>Simulasikan pergerakan</button>}
-                    {['PENDING', 'ASSIGNED'].includes(order.order_status) && <button className="button-danger compact" onClick={() => onCancelOrder(order.order_id)}>Batalkan</button>}
-                    {order.order_status === 'DELIVERED' && !database.ratings.some((rating) => rating.order_id === order.order_id) && <button className="button-secondary compact" onClick={() => setRatingOrder(order)}><Star size={15} /> Beri ulasan</button>}
-                  </>}
-                />
-              );
-            })}
-          </div>
-          {selectedOrder && (
-            <div className="selected-tracking">
-              <div className="selected-tracking-title"><div><h3>Pelacakan langsung</h3><p>CG-{String(selectedOrder.order_id).padStart(5, '0')} · {selectedCourierUser?.full_name || 'Menunggu kurir'}</p></div><StatusBadge status={selectedOrder.order_status} /></div>
-              <MapViewer pickup={selectedOrder.pickup_location} destination={selectedOrder.destination_location} routeGeometry={selectedRoute?.route_geometry} couriers={trackingCourier ? [{ ...trackingCourier, full_name: selectedCourierUser?.full_name }] : []} className="tracking-map" />
-              <div className="timeline-row">
-                <span className={['ASSIGNED', 'PICKED_UP', 'DELIVERED'].includes(selectedOrder.order_status) ? 'done' : ''}>Pesanan dibuat</span>
-                <span className={['PICKED_UP', 'DELIVERED'].includes(selectedOrder.order_status) ? 'done' : ''}>Dijemput</span>
-                <span className={selectedOrder.order_status === 'DELIVERED' ? 'done' : ''}>Terkirim</span>
-              </div>
+            <div className="estimated-cost" aria-live="polite">
+              <span>{measuring ? 'Menghitung jarak spasial…' : measurement ? `${measurement.distance_km.toFixed(2)} km · ±${formatDuration(measurement.duration_seconds)}` : 'Jarak belum tersedia'}</span>
+              <strong>{measurement ? formatRupiah(measurement.delivery_fee) : '—'}</strong>
             </div>
-          )}
-        </section>
-        {page !== 'tracking' && <div className="customer-tip"><Clock3 size={17} /><span>Kurir lokal kampus siap membantu kebutuhan harianmu.</span></div>}
-      </aside>
-      {ratingOrder && <RatingModal order={ratingOrder} courierName={ratingCourierUser?.full_name || 'kurir'} onClose={() => setRatingOrder(null)} onSubmit={handleRate} />}
+          </div>
+          {measurement && <div className="coordinate-summary"><span><MapPin size={14} />Jarak database: {(measurement.distance_meters < 1000 ? `${measurement.distance_meters.toFixed(0)} m` : `${measurement.distance_km.toFixed(2)} km`)}</span></div>}
+          <button className="button-primary full-width" type="submit" disabled={submitting || measuring || !measurement || !serviceId || !services.length}>
+            <PackagePlus size={17} />{submitting ? 'Membuat pesanan…' : 'Buat pesanan'}
+          </button>
+        </form>
+        <aside className="booking-aside">
+          <div className="section-heading"><span className="section-icon"><Route size={20} /></span><div><h2>Rute pengiriman</h2><p>Garis pada peta berasal dari query ST_AsGeoJSON.</p></div></div>
+          <div className="route-summary-card">
+            <span>Jarak & waktu estimasi</span>
+            <strong>{measurement ? `${measurement.distance_km.toFixed(2)} km` : measuring ? 'Menghitung…' : '—'}</strong>
+            <small>{measurement ? `Sekitar ${formatDuration(measurement.duration_seconds)}` : 'Pilih titik jemput dan tujuan.'}</small>
+          </div>
+          <div className="route-summary-card">
+            <span>Ongkos kirim</span>
+            <strong>{measurement ? formatRupiah(measurement.delivery_fee) : '—'}</strong>
+            <small>Pembayaran dicatat sebagai transaksi berstatus menunggu.</small>
+          </div>
+        </aside>
+      </section>
     </div>
   );
 }

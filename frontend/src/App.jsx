@@ -6,6 +6,8 @@ import AppLayout from './components/AppLayout.jsx';
 import ActivityPage from './pages/ActivityPage.jsx';
 import AdminDashboardPage from './pages/AdminDashboardPage.jsx';
 import AuthPage from './pages/AuthPage.jsx';
+import CourierDashboardPage from './pages/CourierDashboardPage.jsx';
+import CustomerPage from './pages/CustomerPage.jsx';
 import PartnerServicesPage from './pages/PartnerServicesPage.jsx';
 import ProfilePage from './pages/ProfilePage.jsx';
 
@@ -32,10 +34,12 @@ export default function App() {
               <Route path="/" element={<RoleHome />} />
               <Route path="/dashboard" element={<RoleHome />} />
               <Route element={<ProtectedRoute roles={['customer']} />}>
+                <Route path="/customer/order" element={<CustomerPage />} />
                 <Route path="/customer/profile" element={<ProfilePage />} />
                 <Route path="/customer/activity" element={<ActivityPage />} />
               </Route>
               <Route element={<ProtectedRoute roles={['courier']} />}>
+                <Route path="/courier/dashboard" element={<CourierDashboardPage />} />
                 <Route path="/partner/profile" element={<ProfilePage />} />
                 <Route path="/partner/activity" element={<ActivityPage />} />
                 <Route path="/partner/services" element={<PartnerServicesPage />} />

@@ -6,6 +6,8 @@ CampusGo is a React + Vite frontend backed by an Express REST API and MySQL. The
 
 Import `backend/sql/campusgo.sql` into MySQL/Laragon. It recreates the CampusGo tables and seed data from the supplied `campusgo (2).sql`, adds the password, account location, partner-service, campus-zone, and duration-in-seconds fields required by the app, and replaces any prior CampusGo table contents. Back up any database data you need before re-importing.
 
+For an existing database imported before the business-flow update, run `backend/sql/business-flow-migration.sql` once. It adds `orders.partner_service_id` and the `ACCEPTED` / `COMPLETED` order states without deleting existing rows.
+
 Copy `backend/.env.example` to `backend/.env`, set a private random `JWT_SECRET`, and check the database connection values. Do not commit `.env`.
 
 ## Run locally
@@ -29,8 +31,8 @@ The API listens on `http://localhost:4000`; Vite normally serves `http://localho
 ## Roles and account pages
 
 - **Customer / Mahasiswa:** own profile and map location; own order activity.
-- **Courier / Mitra:** own profile, own order activity, and own service details/location.
-- **Admin:** all-user spatial overview and partner verification.
+- **Courier / Mitra:** own profile, nearby order queue, availability and position controls, own service details/location.
+- **Admin:** spatial overview, partner verification, order/payment monitoring, and route metric management.
 
 After login, users are redirected to their role dashboard. Frontend protected routes improve navigation, while Express verifies the JWT, reloads the account's active state and role from MySQL on every protected request, and scopes personal endpoints using that account's user ID. The database uses the supplied `CUSTOMER`, `COURIER`, and `ADMIN` role values; public registration only creates customer or courier accounts.
 
@@ -82,3 +84,11 @@ These are local demonstration credentials only. Change or remove them before exp
 - `GET /api/admin/overview` returns Admin-only POINT records and zone/route GeoJSON used to render the geospatial dashboard.
 
 MySQL geometry columns use SRID 4326 and are `NOT NULL` where a spatial index is defined. Seed locations match the UBB campus data in the supplied SQL dump. New accounts start at the campus fallback point and can update their profile/service points from the map or browser GPS.
+
+## Alur bisnis end-to-end
+
+1. Customer opens **Buat pesanan**, selects an approved partner service, sets pickup/dropoff points by clicking the map, and chooses a payment method. `/api/spatial/distance` calculates the route as GeoJSON, database distance, estimated duration, and preview fee. Creating the order writes `orders` with `PENDING`, `delivery_routes` with a `LINESTRING`, and `payments` with `PENDING`.
+2. Courier sets availability to `AVAILABLE`, updates the saved location from the map or browser GPS, and sees pending orders within 5 km. `/api/couriers/orders/nearby` orders the queue by `ST_Distance_Sphere`. Accepting an order uses row locks to atomically assign the courier, change the order to `ACCEPTED`, and set the courier to `BUSY`. The courier then advances it to `PICKED_UP` and `COMPLETED`; completion restores `AVAILABLE`.
+3. Customer **Pesanan saya** refreshes order/payment state from the API every five seconds and can submit a 1–5 star rating after completion. Admin dashboard refreshes overview, active spatial markers/zones/routes, partner verification, all orders, payments, and route metrics from the admin APIs.
+
+Core flow endpoints: `GET /api/partner/services`, `POST /api/orders`, `GET /api/orders`, `GET /api/couriers/orders/nearby`, `PATCH /api/couriers/location`, `PATCH /api/couriers/availability`, `POST /api/orders/:id/accept`, `PATCH /api/orders/:id/status`, `POST /api/ratings`, `GET /api/admin/overview`, `GET /api/admin/routes`, `GET /api/admin/orders`, and `GET /api/admin/payments`. Frontend status refresh uses short polling rather than a websocket connection.

@@ -1,66 +1,148 @@
-import { useEffect, useMemo, useState } from 'react';
-import { BadgeCheck, CircleDollarSign, MapPinned, PackageCheck, Users } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { BadgeCheck, CircleDollarSign, MapPinned, PackageCheck, RefreshCw, Users } from 'lucide-react';
 import { apiRequest } from '../api.js';
+import { useAuth } from '../auth/AuthContext.jsx';
 import MapViewer from '../components/MapViewer.jsx';
 import SpatialRouteExplorer from '../components/SpatialRouteExplorer.jsx';
-import { useAuth } from '../auth/AuthContext.jsx';
+import StatusBadge from '../components/StatusBadge.jsx';
+import { formatRupiah } from '../utils/formatters.js';
 
 const statusNames = { pending: 'Menunggu', approved: 'Disetujui', rejected: 'Ditolak' };
+const activeStatus = ['pending', 'accepted', 'assigned', 'picked_up'];
 
 export default function AdminDashboardPage() {
   const { user } = useAuth();
   const [overview, setOverview] = useState(null);
   const [locations, setLocations] = useState([]);
   const [zones, setZones] = useState(null);
-  const [routes, setRoutes] = useState(null);
+  const [routes, setRoutes] = useState([]);
   const [partners, setPartners] = useState([]);
+  const [orders, setOrders] = useState([]);
+  const [payments, setPayments] = useState([]);
+  const [routeEdits, setRouteEdits] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
   const [savingId, setSavingId] = useState(null);
 
-  const load = async () => {
-    const [overviewResult, partnersResult] = await Promise.all([
+  const load = useCallback(async () => {
+    const [overviewResult, routeResult, partnerResult, orderResult, paymentResult] = await Promise.all([
       apiRequest('/admin/overview'),
-      apiRequest('/admin/partners')
+      apiRequest('/admin/routes'),
+      apiRequest('/admin/partners'),
+      apiRequest('/admin/orders'),
+      apiRequest('/admin/payments')
     ]);
     setOverview(overviewResult.overview);
     setLocations(overviewResult.locations);
     setZones(overviewResult.zones);
-    setRoutes(overviewResult.routes);
-    setPartners(partnersResult.partners);
-  };
+    setRoutes(routeResult.routes);
+    setPartners(partnerResult.partners);
+    setOrders(orderResult.orders);
+    setPayments(paymentResult.payments);
+    setRouteEdits((current) => {
+      const next = { ...current };
+      routeResult.routes.forEach((route) => {
+        if (!next[route.id]) next[route.id] = {
+          distance_meters: Math.round(Number(route.distance_km || 0) * 1000),
+          duration_seconds: Number(route.duration_seconds || 0)
+        };
+      });
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     let active = true;
-    Promise.all([apiRequest('/admin/overview'), apiRequest('/admin/partners')])
-      .then(([overviewResult, partnersResult]) => {
-        if (!active) return;
-        setOverview(overviewResult.overview);
-        setLocations(overviewResult.locations);
-        setZones(overviewResult.zones);
-        setRoutes(overviewResult.routes);
-        setPartners(partnersResult.partners);
-      })
-      .catch((requestError) => { if (active) setError(requestError.message); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, []);
+    const refresh = async () => {
+      try {
+        await load();
+        if (active) setError('');
+      } catch (requestError) {
+        if (active) setError(requestError.message);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 12000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [load]);
 
   const mapMarkers = useMemo(() => locations.map((item) => ({
     courier_id: `${item.spatial_type}-${item.feature_id}`,
     full_name: item.label,
-    current_location: { lat: Number(item.location_lat), lng: Number(item.location_lng) }
+    current_location: { lat: Number(item.location_lat), lng: Number(item.location_lng) },
+    marker_type: item.spatial_type === 'service' ? 'partner' : 'courier'
   })), [locations]);
+  const routeFeatures = useMemo(() => ({
+    type: 'FeatureCollection',
+    features: routes.filter((route) => activeStatus.includes(route.order_status)).map((route) => ({
+      type: 'Feature',
+      geometry: route.route_geometry,
+      properties: { order_code: route.order_code, order_status: route.order_status }
+    }))
+  }), [routes]);
+
+  const refreshNow = async () => {
+    setError('');
+    try {
+      await load();
+      setMessage('Data monitoring diperbarui.');
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  };
 
   const changeVerification = async (partner, verification_status) => {
-    setSavingId(partner.user_id);
+    setSavingId(`partner-${partner.user_id}`);
     setError('');
+    setMessage('');
     try {
       await apiRequest(`/admin/partners/${partner.user_id}/verification`, {
         method: 'PATCH',
         body: JSON.stringify({ verification_status })
       });
       await load();
+      setMessage(`Status layanan ${partner.service_name} diubah menjadi ${statusNames[verification_status]}.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const updatePayment = async (payment, status) => {
+    setSavingId(`payment-${payment.id}`);
+    setError('');
+    try {
+      await apiRequest(`/admin/payments/${payment.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: status.toUpperCase() })
+      });
+      await load();
+      setMessage(`Pembayaran ${payment.order_code} diperbarui.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const saveRoute = async (route) => {
+    const values = routeEdits[route.id];
+    setSavingId(`route-${route.id}`);
+    setError('');
+    try {
+      await apiRequest(`/admin/routes/${route.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          distance_meters: Number(values.distance_meters),
+          duration_seconds: Number(values.duration_seconds)
+        })
+      });
+      await load();
+      setMessage(`Data rute ${route.order_code} disimpan.`);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -75,45 +157,68 @@ export default function AdminDashboardPage() {
     { label: 'Total pesanan', value: overview.orders, icon: MapPinned },
     { label: 'Pesanan aktif', value: overview.active_orders, icon: PackageCheck },
     { label: 'Menunggu verifikasi', value: overview.pending_partners, icon: BadgeCheck },
-    { label: 'Pembayaran lunas', value: `Rp ${Number(overview.paid_total).toLocaleString('id-ID')}`, icon: CircleDollarSign }
+    { label: 'Pembayaran lunas', value: formatRupiah(overview.paid_total), icon: CircleDollarSign }
   ] : [];
 
   return (
     <div className="page-stack">
-      <div className="page-title-row"><div><span className="eyebrow">Ruang administrasi</span><h1>Dashboard Admin</h1><p>Pantau aktivitas dan verifikasi mitra dengan akses lintas akun.</p></div></div>
+      <div className="page-title-row">
+        <div><span className="eyebrow">Ruang administrasi</span><h1>Monitoring CampusGo</h1><p>Dashboard dan tabel transaksi tersinkron berkala dengan database.</p></div>
+        <button type="button" className="button-secondary" onClick={refreshNow}><RefreshCw size={15} /> Perbarui sekarang</button>
+      </div>
       {error && <div className="notice error" role="alert">{error}</div>}
+      {message && <div className="notice" role="status">{message}</div>}
       <section className="admin-stats role-dashboard-stats">
         {stats.map(({ label, value, icon: Icon }) => <article className="admin-stat-card" key={label}><span className="admin-stat-icon"><Icon size={20} /></span><span className="admin-stat-title">{label}</span><strong>{value}</strong></article>)}
       </section>
+
       <section className="panel admin-map-panel">
-        <div className="section-heading"><span className="section-icon"><MapPinned size={20} /></span><div><h2>Inspeksi titik spasial</h2><p>{mapMarkers.length} titik profil, layanan, kurir, pickup, dan tujuan</p></div></div>
-        {mapMarkers.length
-          ? <MapViewer
-            center={user.location_lat == null || user.location_lng == null
-              ? undefined
-              : { lat: Number(user.location_lat), lng: Number(user.location_lng) }}
-            couriers={mapMarkers}
-            zones={zones}
-            routes={routes}
-            className="admin-map"
-          />
-          : <div className="empty-note">Belum ada profil atau lokasi layanan yang memiliki koordinat.</div>}
-        <div className="map-legend spatial-legend"><span><i className="legend-area" /> Zona kampus (POLYGON)</span><span><i className="legend-line" /> Rute (LINESTRING)</span><span><i className="legend-dot courier-dot" /> Titik spasial (POINT)</span></div>
+        <div className="section-heading"><span className="section-icon"><MapPinned size={20} /></span><div><h2>Peta armada & transaksi aktif</h2><p>{mapMarkers.length} titik spasial · {routeFeatures.features.length} rute aktif</p></div></div>
+        <MapViewer
+          center={user.location_lat == null || user.location_lng == null ? undefined : { lat: Number(user.location_lat), lng: Number(user.location_lng) }}
+          couriers={mapMarkers}
+          zones={zones}
+          routes={routeFeatures}
+          className="admin-map"
+        />
+        <div className="map-legend spatial-legend"><span><i className="legend-area" /> Zona kampus</span><span><i className="legend-line" /> Rute aktif LINESTRING</span><span><i className="legend-dot courier-dot" /> Kurir, pickup, tujuan</span></div>
       </section>
-      <SpatialRouteExplorer user={user} zones={zones} routes={routes} extraLocations={mapMarkers} />
+      <SpatialRouteExplorer user={user} zones={zones} routes={routeFeatures} extraLocations={mapMarkers} />
+
       <section className="panel partner-review-panel">
-        <div className="section-heading"><span className="section-icon"><BadgeCheck size={20} /></span><div><h2>Verifikasi data mitra</h2><p>{overview?.pending_partners || 0} mitra menunggu verifikasi.</p></div></div>
+        <div className="section-heading"><span className="section-icon"><BadgeCheck size={20} /></span><div><h2>Kelola & verifikasi layanan mitra</h2><p>{overview?.pending_partners || 0} layanan menunggu verifikasi.</p></div></div>
         {partners.length
           ? <div className="partner-review-list">{partners.map((partner) => (
             <article className="partner-review-card" key={partner.user_id}>
               <div><strong>{partner.service_name}</strong><span>{partner.name} · {partner.email}</span><small>{partner.service_area || 'Area layanan belum diatur'} · {statusNames[partner.verification_status] || partner.verification_status}</small></div>
               <div className="partner-review-actions">
-                <button className="button-secondary compact" disabled={savingId === partner.user_id || partner.verification_status === 'approved'} onClick={() => changeVerification(partner, 'approved')}>Setujui</button>
-                <button className="button-danger compact" disabled={savingId === partner.user_id || partner.verification_status === 'rejected'} onClick={() => changeVerification(partner, 'rejected')}>Tolak</button>
+                <button className="button-secondary compact" disabled={savingId === `partner-${partner.user_id}` || partner.verification_status === 'approved'} onClick={() => changeVerification(partner, 'approved')}>Setujui</button>
+                <button className="button-danger compact" disabled={savingId === `partner-${partner.user_id}` || partner.verification_status === 'rejected'} onClick={() => changeVerification(partner, 'rejected')}>Tolak</button>
               </div>
             </article>
           ))}</div>
-          : <div className="empty-note">Belum ada mitra terdaftar.</div>}
+          : <div className="empty-note">Belum ada layanan mitra.</div>}
+      </section>
+
+      <section className="panel admin-table-panel">
+        <div className="section-heading"><span className="section-icon"><MapPinned size={20} /></span><div><h2>Monitoring seluruh pesanan</h2><p>Status order dan pembayaran dari tabel orders/payments.</p></div></div>
+        <div className="table-wrap"><table><thead><tr><th>Order</th><th>Pelanggan / kurir</th><th>Layanan</th><th>Status</th><th>Pembayaran</th><th>Ongkir</th></tr></thead>
+          <tbody>{orders.map((order) => <tr key={order.id}><td><strong>{order.order_code}</strong><small>{order.item_description}</small></td><td>{order.customer_name}<small>{order.courier_name || 'Kurir belum menerima'}</small></td><td>{order.service_name || 'Umum'}</td><td><StatusBadge status={order.status} /></td><td><StatusBadge status={(order.payment_status || 'pending').toUpperCase()} kind="payment" /></td><td>{formatRupiah(order.delivery_fee)}</td></tr>)}</tbody>
+        </table></div>
+      </section>
+
+      <section className="panel admin-table-panel">
+        <div className="section-heading"><span className="section-icon"><CircleDollarSign size={20} /></span><div><h2>Kelola pembayaran</h2><p>Perbarui status transaksi pembayaran.</p></div></div>
+        <div className="table-wrap"><table><thead><tr><th>Order</th><th>Pelanggan</th><th>Metode</th><th>Jumlah</th><th>Status</th><th>Aksi</th></tr></thead>
+          <tbody>{payments.map((payment) => <tr key={payment.id}><td>{payment.order_code}</td><td>{payment.customer_name}</td><td>{payment.method}</td><td>{formatRupiah(payment.amount)}</td><td><StatusBadge status={payment.status.toUpperCase()} kind="payment" /></td><td><select aria-label={`Status pembayaran ${payment.order_code}`} value={payment.status} disabled={savingId === `payment-${payment.id}`} onChange={(event) => updatePayment(payment, event.target.value)}><option value="pending">Menunggu</option><option value="paid">Lunas</option><option value="cancelled">Dibatalkan</option></select></td></tr>)}</tbody>
+        </table></div>
+      </section>
+
+      <section className="panel admin-table-panel">
+        <div className="section-heading"><span className="section-icon"><PackageCheck size={20} /></span><div><h2>Kelola data rute</h2><p>Geometri berasal dari LINESTRING spasial, jarak tersimpan dalam km, durasi dalam detik.</p></div></div>
+        <div className="table-wrap"><table><thead><tr><th>Order / status</th><th>Geometri</th><th>Jarak (meter)</th><th>Durasi (detik)</th><th>Aksi</th></tr></thead>
+          <tbody>{routes.map((route) => <tr key={route.id}><td>{route.order_code}<small>{route.order_status}</small></td><td><code className="route-geometry">{route.route_path_wkt}</code></td><td><input type="number" min="0" value={routeEdits[route.id]?.distance_meters ?? ''} onChange={(event) => setRouteEdits((current) => ({ ...current, [route.id]: { ...current[route.id], distance_meters: event.target.value } }))} aria-label={`Jarak rute ${route.order_code} dalam meter`} /></td><td><input type="number" min="0" value={routeEdits[route.id]?.duration_seconds ?? ''} onChange={(event) => setRouteEdits((current) => ({ ...current, [route.id]: { ...current[route.id], duration_seconds: event.target.value } }))} aria-label={`Durasi rute ${route.order_code} dalam detik`} /></td><td><button className="button-secondary compact" disabled={savingId === `route-${route.id}`} onClick={() => saveRoute(route)}>Simpan</button></td></tr>)}</tbody>
+        </table></div>
       </section>
     </div>
   );

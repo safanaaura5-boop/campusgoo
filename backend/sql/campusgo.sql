@@ -99,12 +99,13 @@ CREATE TABLE `orders` (
   `order_id` int NOT NULL,
   `customer_id` int NOT NULL,
   `courier_id` int DEFAULT NULL,
+  `partner_service_id` int DEFAULT NULL,
   `pickup_address` varchar(255) NOT NULL,
   `destination_address` varchar(255) NOT NULL,
   `pickup_location` point NOT NULL SRID 4326,
   `destination_location` point NOT NULL SRID 4326,
   `item_description` varchar(255) NOT NULL,
-  `order_status` enum('PENDING','ASSIGNED','PICKED_UP','DELIVERED','CANCELLED') DEFAULT 'PENDING',
+  `order_status` enum('PENDING','ACCEPTED','ASSIGNED','PICKED_UP','COMPLETED','DELIVERED','CANCELLED') DEFAULT 'PENDING',
   `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
@@ -242,6 +243,7 @@ ALTER TABLE `orders`
   ADD PRIMARY KEY (`order_id`),
   ADD KEY `customer_id` (`customer_id`),
   ADD KEY `courier_id` (`courier_id`),
+  ADD KEY `partner_service_id` (`partner_service_id`),
   ADD SPATIAL KEY `pickup_location` (`pickup_location`),
   ADD SPATIAL KEY `destination_location` (`destination_location`);
 
@@ -372,6 +374,10 @@ SELECT u.`user_id`, CONCAT('Kurir ', u.`full_name`),
   IF(c.`availability_status` = 'AVAILABLE', 'approved', 'pending')
 FROM `couriers` AS c
 JOIN `users` AS u ON u.`user_id` = c.`user_id`;
+
+ALTER TABLE `orders`
+  ADD CONSTRAINT `orders_ibfk_3` FOREIGN KEY (`partner_service_id`)
+  REFERENCES `partner_services` (`id`) ON DELETE SET NULL;
 
 CREATE TABLE `campus_zones` (
   `id` int NOT NULL AUTO_INCREMENT,

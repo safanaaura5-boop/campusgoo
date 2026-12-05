@@ -1,5 +1,5 @@
 export const homeForRole = (role) => ({
-  customer: '/customer/profile',
-  courier: '/partner/profile',
+  customer: '/customer/order',
+  courier: '/courier/dashboard',
   admin: '/admin/dashboard'
 }[role] || '/login');

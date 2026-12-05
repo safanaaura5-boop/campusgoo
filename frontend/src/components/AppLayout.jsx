@@ -1,16 +1,16 @@
-import { Bike, ClipboardList, LogOut, MapPinned, UserRound, Wrench } from 'lucide-react';
+import { Bike, ClipboardList, LogOut, MapPinned, PackagePlus, UserRound, Wrench } from 'lucide-react';
 import { Link, NavLink, Outlet } from 'react-router-dom';
 import CampusGoLogo from './CampusGoLogo.jsx';
 import { useAuth } from '../auth/AuthContext.jsx';
 
 const navigation = {
   customer: [
+    { to: '/customer/order', label: 'Buat pesanan', icon: PackagePlus },
     { to: '/customer/profile', label: 'Profil & lokasi', icon: UserRound },
     { to: '/customer/activity', label: 'Aktivitas saya', icon: ClipboardList }
   ],
   courier: [
-    { to: '/partner/profile', label: 'Profil & lokasi', icon: UserRound },
-    { to: '/partner/activity', label: 'Aktivitas saya', icon: ClipboardList },
+    { to: '/courier/dashboard', label: 'Dashboard kurir', icon: Bike },
     { to: '/partner/services', label: 'Lokasi & layanan', icon: Wrench }
   ],
   admin: [{ to: '/admin/dashboard', label: 'Dashboard admin', icon: MapPinned }]

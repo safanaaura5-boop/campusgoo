@@ -145,6 +145,40 @@ app.post('/api/auth/register', asyncRoute(async (req, res) => {
   });
 }));
 
+app.get('/api/admin/orders', requireAuth, allow('admin'), asyncRoute(async (req, res) => {
+  const [orders] = await pool.query(
+    `SELECT o.order_id AS id, CONCAT('CG-', LPAD(o.order_id, 6, '0')) AS order_code,
+      o.item_description, o.pickup_address, o.destination_address AS dropoff_address,
+      LOWER(o.order_status) AS status, o.created_at, customer.full_name AS customer_name,
+      courier.full_name AS courier_name, ps.service_name,
+      p.payment_id, LOWER(p.payment_status) AS payment_status,
+      LOWER(p.payment_method) AS payment_method, p.delivery_fee,
+      r.route_id, r.distance_km,
+      COALESCE(r.duration_seconds, r.estimated_duration * 60) AS duration_seconds,
+      ST_AsGeoJSON(r.route_geometry) AS route_geojson,
+      ST_Latitude(o.pickup_location) AS pickup_lat,
+      ST_Longitude(o.pickup_location) AS pickup_lng,
+      ST_Latitude(o.destination_location) AS dropoff_lat,
+      ST_Longitude(o.destination_location) AS dropoff_lng
+     FROM orders o
+     JOIN users customer ON customer.user_id = o.customer_id
+     LEFT JOIN couriers cr ON cr.courier_id = o.courier_id
+     LEFT JOIN users courier ON courier.user_id = cr.user_id
+     LEFT JOIN partner_services ps ON ps.id = o.partner_service_id
+     LEFT JOIN payments p ON p.order_id = o.order_id
+     LEFT JOIN delivery_routes r ON r.order_id = o.order_id
+     ORDER BY o.created_at DESC`
+  );
+  return res.json({
+    orders: orders.map(({ route_geojson, ...order }) => ({
+      ...order,
+      route_geometry: route_geojson
+        ? (typeof route_geojson === 'string' ? JSON.parse(route_geojson) : route_geojson)
+        : null
+    }))
+  });
+}));
+
 app.post('/api/auth/login', asyncRoute(async (req, res) => {
   const { email, password } = req.body;
   const [users] = await pool.execute(
@@ -235,8 +269,14 @@ app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
     `SELECT o.order_id AS id, CONCAT('CG-', LPAD(o.order_id, 6, '0')) AS order_code,
       o.pickup_address, o.destination_address AS dropoff_address, o.item_description,
       LOWER(o.order_status) AS status, COALESCE(p.delivery_fee, 0) AS total_price,
-      o.created_at, o.customer_id, o.courier_id,
+      o.created_at, o.customer_id, o.courier_id, o.partner_service_id,
       c.full_name AS customer_name, crUser.full_name AS courier_name,
+      ps.service_name,
+      LOWER(p.payment_status) AS payment_status,
+      LOWER(p.payment_method) AS payment_method,
+      r.distance_km, COALESCE(r.duration_seconds, r.estimated_duration * 60) AS duration_seconds,
+      EXISTS (SELECT 1 FROM ratings rating WHERE rating.order_id = o.order_id) AS has_rating,
+      ST_AsGeoJSON(r.route_geometry) AS route_geojson,
       ST_Latitude(o.pickup_location) AS pickup_lat, ST_Longitude(o.pickup_location) AS pickup_lng,
       ST_Latitude(o.destination_location) AS dropoff_lat, ST_Longitude(o.destination_location) AS dropoff_lng
      FROM orders o
@@ -244,11 +284,35 @@ app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
      LEFT JOIN couriers cr ON cr.courier_id = o.courier_id
      LEFT JOIN users crUser ON crUser.user_id = cr.user_id
      LEFT JOIN payments p ON p.order_id = o.order_id
+     LEFT JOIN partner_services ps ON ps.id = o.partner_service_id
+     LEFT JOIN delivery_routes r ON r.order_id = o.order_id
      ${where}
      ORDER BY o.created_at DESC`,
     params
   );
-  return res.json({ orders });
+  return res.json({
+    orders: orders.map(({ route_geojson, ...order }) => ({
+      ...order,
+      route_geometry: route_geojson
+        ? (typeof route_geojson === 'string' ? JSON.parse(route_geojson) : route_geojson)
+        : null
+    }))
+  });
+}));
+
+app.get('/api/partner/services', requireAuth, asyncRoute(async (req, res) => {
+  const [services] = await pool.execute(
+    `SELECT ps.id, ps.user_id, ps.service_name, ps.description, ps.service_area,
+      c.courier_id, c.availability_status, c.vehicle_type, u.full_name AS partner_name,
+      ST_Latitude(ps.service_location) AS location_lat,
+      ST_Longitude(ps.service_location) AS location_lng
+     FROM partner_services ps
+     JOIN users u ON u.user_id = ps.user_id AND u.is_active = 1
+     LEFT JOIN couriers c ON c.user_id = ps.user_id
+     WHERE ps.verification_status = 'approved'
+     ORDER BY ps.service_name`
+  );
+  return res.json({ services });
 }));
 
 app.get('/api/spatial/nearby', requireAuth, asyncRoute(async (req, res) => {
@@ -335,15 +399,19 @@ app.get('/api/spatial/distance', requireAuth, asyncRoute(async (req, res) => {
     [originWkt, destinationWkt, routeWkt]
   );
   const distanceMeters = Number(measurement.distance_meters);
+  const distanceKm = distanceMeters / 1000;
+  const durationSeconds = Math.max(60, Math.ceil((distanceKm / 15) * 3600) + 180);
   return res.json({
     origin,
     destination,
     distance_meters: distanceMeters,
-    distance_km: distanceMeters / 1000,
+    distance_km: distanceKm,
+    duration_seconds: durationSeconds,
+    delivery_fee: 5000 + Math.ceil(distanceKm) * 1000,
     route: {
       type: 'Feature',
       geometry: typeof measurement.geojson === 'string' ? JSON.parse(measurement.geojson) : measurement.geojson,
-      properties: { distance_meters: distanceMeters, distance_km: distanceMeters / 1000 }
+      properties: { distance_meters: distanceMeters, distance_km: distanceKm }
     }
   });
 }));
@@ -416,6 +484,7 @@ app.post('/api/orders', requireAuth, allow('customer'), asyncRoute(async (req, r
     destination_lng,
     dropoff_lat = destination_lat,
     dropoff_lng = destination_lng,
+    partner_service_id,
     payment_method = 'E_WALLET'
   } = req.body;
   if (!pickup_address?.trim() || !dropoff_address?.trim() || !item_description?.trim()) {
@@ -431,16 +500,32 @@ app.post('/api/orders', requireAuth, allow('customer'), asyncRoute(async (req, r
   if (!['CASH', 'TRANSFER', 'QRIS', 'E_WALLET'].includes(paymentMethod)) {
     return res.status(400).json({ message: 'Metode pembayaran tidak valid.' });
   }
+  const selectedServiceId = partner_service_id == null || partner_service_id === ''
+    ? null
+    : Number(partner_service_id);
+  if (selectedServiceId !== null && (!Number.isInteger(selectedServiceId) || selectedServiceId < 1)) {
+    return res.status(400).json({ message: 'Mitra yang dipilih tidak valid.' });
+  }
   const pickupWkt = `POINT(${Number(pickup_lng)} ${Number(pickup_lat)})`;
   const destinationWkt = `POINT(${Number(dropoff_lng)} ${Number(dropoff_lat)})`;
   const connection = await pool.getConnection();
   let orderId;
-  let courierId = null;
   let deliveryFee = 5000;
   let distanceKm = 0;
   let durationSeconds = 180;
   try {
     await connection.beginTransaction();
+    if (selectedServiceId !== null) {
+      const [services] = await connection.execute(
+        `SELECT id FROM partner_services
+         WHERE id = ? AND verification_status = 'approved' FOR UPDATE`,
+        [selectedServiceId]
+      );
+      if (!services[0]) {
+        await connection.rollback();
+        return res.status(409).json({ message: 'Layanan yang dipilih tidak tersedia atau belum terverifikasi.' });
+      }
+    }
     const [[distance]] = await connection.execute(
       `SELECT ST_Distance_Sphere(
          ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
@@ -451,30 +536,15 @@ app.post('/api/orders', requireAuth, allow('customer'), asyncRoute(async (req, r
     distanceKm = Number(distance.distance_meters) / 1000;
     deliveryFee = 5000 + Math.ceil(distanceKm) * 1000;
     durationSeconds = Math.max(60, Math.ceil((distanceKm / 15) * 3600) + 180);
-    const [availableCouriers] = await connection.execute(
-      `SELECT courier_id
-       FROM couriers
-       WHERE availability_status = 'AVAILABLE'
-         AND NOT EXISTS (
-           SELECT 1 FROM orders
-           WHERE orders.courier_id = couriers.courier_id
-             AND orders.order_status IN ('ASSIGNED', 'PICKED_UP')
-         )
-       ORDER BY ST_Distance_Sphere(current_location, ST_GeomFromText(?, 4326, 'axis-order=long-lat'))
-       LIMIT 1
-       FOR UPDATE`,
-      [pickupWkt]
-    );
-    courierId = availableCouriers[0]?.courier_id || null;
     const [result] = await connection.execute(
       `INSERT INTO orders
-       (customer_id, courier_id, pickup_address, destination_address, pickup_location,
+       (customer_id, partner_service_id, pickup_address, destination_address, pickup_location,
         destination_location, item_description, order_status)
        VALUES (?, ?, ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
-        ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, ?)`,
+        ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, 'PENDING')`,
       [
-        req.user.id, courierId, pickup_address.trim(), dropoff_address.trim(),
-        pickupWkt, destinationWkt, item_description.trim(), courierId ? 'ASSIGNED' : 'PENDING'
+        req.user.id, selectedServiceId, pickup_address.trim(), dropoff_address.trim(),
+        pickupWkt, destinationWkt, item_description.trim()
       ]
     );
     orderId = result.insertId;
@@ -496,12 +566,6 @@ app.post('/api/orders', requireAuth, allow('customer'), asyncRoute(async (req, r
       'INSERT INTO payments (order_id, payment_method, delivery_fee, payment_status) VALUES (?, ?, ?, ?)',
       [orderId, paymentMethod, deliveryFee, 'PENDING']
     );
-    if (courierId) {
-      await connection.execute(
-        "UPDATE couriers SET availability_status = 'BUSY' WHERE courier_id = ?",
-        [courierId]
-      );
-    }
     await connection.commit();
   } catch (error) {
     await connection.rollback();
@@ -513,13 +577,139 @@ app.post('/api/orders', requireAuth, allow('customer'), asyncRoute(async (req, r
     order: {
       id: orderId,
       order_code: `CG-${String(orderId).padStart(6, '0')}`,
-      courier_id: courierId,
-      status: courierId ? 'assigned' : 'pending',
+      partner_service_id: selectedServiceId,
+      courier_id: null,
+      status: 'pending',
       total_price: deliveryFee,
       distance_km: distanceKm,
       duration_seconds: durationSeconds
     }
   });
+}));
+
+app.get('/api/couriers/orders/nearby', requireAuth, allow('courier'), asyncRoute(async (req, res) => {
+  const radiusKm = Number(req.query.radius_km || 5);
+  if (!Number.isFinite(radiusKm) || radiusKm < 0.1 || radiusKm > 50) {
+    return res.status(400).json({ message: 'Radius pencarian harus antara 0,1 sampai 50 km.' });
+  }
+  const [couriers] = await pool.execute(
+    `SELECT courier_id, availability_status,
+      ST_Latitude(current_location) AS location_lat,
+      ST_Longitude(current_location) AS location_lng
+     FROM couriers WHERE user_id = ?`,
+    [req.user.id]
+  );
+  if (!couriers[0]) return res.status(404).json({ message: 'Profil kurir tidak ditemukan.' });
+  const [orders] = await pool.execute(
+    `SELECT o.order_id AS id, CONCAT('CG-', LPAD(o.order_id, 6, '0')) AS order_code,
+      o.pickup_address, o.destination_address AS dropoff_address, o.item_description,
+      o.partner_service_id, ps.service_name, o.created_at,
+      ST_Latitude(o.pickup_location) AS pickup_lat,
+      ST_Longitude(o.pickup_location) AS pickup_lng,
+      ST_Latitude(o.destination_location) AS dropoff_lat,
+      ST_Longitude(o.destination_location) AS dropoff_lng,
+      ST_Distance_Sphere(o.pickup_location, c.current_location) AS distance_meters,
+      COALESCE(p.delivery_fee, 0) AS delivery_fee,
+      LOWER(p.payment_method) AS payment_method
+     FROM orders o
+     JOIN couriers c ON c.user_id = ?
+     LEFT JOIN partner_services ps ON ps.id = o.partner_service_id
+     LEFT JOIN payments p ON p.order_id = o.order_id
+     WHERE o.order_status = 'PENDING'
+       AND (o.partner_service_id IS NULL OR ps.user_id = ?)
+       AND MBRContains(
+         ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
+         o.pickup_location
+       )
+       AND ST_Distance_Sphere(o.pickup_location, c.current_location) <= ?
+     ORDER BY distance_meters ASC, o.created_at ASC`,
+    [
+      req.user.id,
+      req.user.id,
+      radiusBoundsWkt(Number(couriers[0].location_lat), Number(couriers[0].location_lng), radiusKm),
+      radiusKm * 1000
+    ]
+  );
+  return res.json({
+    availability_status: couriers[0].availability_status,
+    radius_km: radiusKm,
+    orders: orders.map((order) => ({ ...order, distance_meters: Number(order.distance_meters) }))
+  });
+}));
+
+app.patch('/api/couriers/location', requireAuth, allow('courier'), asyncRoute(async (req, res) => {
+  const { lat, lng } = req.body;
+  if (!validCoordinate(lat, -90, 90) || !validCoordinate(lng, -180, 180)) {
+    return res.status(400).json({ message: 'Koordinat lokasi kurir tidak valid.' });
+  }
+  const point = `POINT(${Number(lng)} ${Number(lat)})`;
+  const [result] = await pool.execute(
+    `UPDATE couriers SET current_location = ST_GeomFromText(?, 4326, 'axis-order=long-lat')
+     WHERE user_id = ?`,
+    [point, req.user.id]
+  );
+  if (!result.affectedRows) return res.status(404).json({ message: 'Profil kurir tidak ditemukan.' });
+  await pool.execute(
+    `UPDATE users SET location_point = ST_GeomFromText(?, 4326, 'axis-order=long-lat')
+     WHERE user_id = ?`,
+    [point, req.user.id]
+  );
+  return res.json({ message: 'Lokasi kurir diperbarui.', location: { lat: Number(lat), lng: Number(lng) } });
+}));
+
+app.post('/api/orders/:id/accept', requireAuth, allow('courier'), asyncRoute(async (req, res) => {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [couriers] = await connection.execute(
+      `SELECT c.courier_id, c.availability_status
+       FROM couriers c WHERE c.user_id = ? FOR UPDATE`,
+      [req.user.id]
+    );
+    if (!couriers[0]) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Profil kurir tidak ditemukan.' });
+    }
+    if (couriers[0].availability_status !== 'AVAILABLE') {
+      await connection.rollback();
+      return res.status(409).json({ message: 'Ubah status menjadi tersedia sebelum menerima pesanan.' });
+    }
+    const [orders] = await connection.execute(
+      `SELECT order_id, partner_service_id FROM orders
+       WHERE order_id = ? AND order_status = 'PENDING' FOR UPDATE`,
+      [req.params.id]
+    );
+    if (!orders[0]) {
+      await connection.rollback();
+      return res.status(409).json({ message: 'Pesanan sudah diambil atau tidak lagi tersedia.' });
+    }
+    if (orders[0].partner_service_id) {
+      const [services] = await connection.execute(
+        `SELECT id FROM partner_services
+         WHERE id = ? AND user_id = ? AND verification_status = 'approved'`,
+        [orders[0].partner_service_id, req.user.id]
+      );
+      if (!services[0]) {
+        await connection.rollback();
+        return res.status(403).json({ message: 'Pesanan ini ditujukan untuk mitra lain.' });
+      }
+    }
+    await connection.execute(
+      `UPDATE orders SET courier_id = ?, order_status = 'ACCEPTED' WHERE order_id = ?`,
+      [couriers[0].courier_id, req.params.id]
+    );
+    await connection.execute(
+      `UPDATE couriers SET availability_status = 'BUSY' WHERE courier_id = ?`,
+      [couriers[0].courier_id]
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+  return res.json({ message: 'Pesanan berhasil diterima.' });
 }));
 
 app.patch('/api/orders/:id/assign', requireAuth, allow('admin'), asyncRoute(async (req, res) => {
@@ -566,6 +756,7 @@ app.patch('/api/orders/:id/status', requireAuth, allow('courier', 'admin'), asyn
   const statusMap = {
     picked_up: 'PICKED_UP',
     delivered: 'DELIVERED',
+    completed: 'COMPLETED',
     cancelled: 'CANCELLED'
   };
   const normalizedStatus = String(req.body.status || '').toLowerCase();
@@ -586,10 +777,10 @@ app.patch('/api/orders/:id/status', requireAuth, allow('courier', 'admin'), asyn
     }
     const currentStatus = orders[0].order_status;
     const validTransition = status === 'PICKED_UP'
-      ? currentStatus === 'ASSIGNED'
-      : status === 'DELIVERED'
+      ? ['ACCEPTED', 'ASSIGNED'].includes(currentStatus)
+      : ['DELIVERED', 'COMPLETED'].includes(status)
         ? currentStatus === 'PICKED_UP'
-        : ['PENDING', 'ASSIGNED', 'PICKED_UP'].includes(currentStatus);
+        : ['PENDING', 'ACCEPTED', 'ASSIGNED', 'PICKED_UP'].includes(currentStatus);
     if (!validTransition) {
       await connection.rollback();
       return res.status(409).json({ message: 'Perubahan status pesanan tidak sesuai urutan.' });
@@ -604,9 +795,9 @@ app.patch('/api/orders/:id/status', requireAuth, allow('courier', 'admin'), asyn
       'UPDATE orders SET order_status = ? WHERE order_id = ?',
       [status, req.params.id]
     );
-    if (orders[0].courier_id && ['DELIVERED', 'CANCELLED'].includes(status)) {
+    if (orders[0].courier_id && ['DELIVERED', 'COMPLETED', 'CANCELLED'].includes(status)) {
       const [[active]] = await connection.execute(
-        "SELECT COUNT(*) AS count FROM orders WHERE courier_id = ? AND order_status IN ('ASSIGNED', 'PICKED_UP')",
+        "SELECT COUNT(*) AS count FROM orders WHERE courier_id = ? AND order_status IN ('ACCEPTED', 'ASSIGNED', 'PICKED_UP')",
         [orders[0].courier_id]
       );
       await connection.execute(
@@ -685,6 +876,8 @@ app.get('/api/couriers', requireAuth, allow('admin'), asyncRoute(async (req, res
 app.get('/api/couriers/me', requireAuth, allow('courier'), asyncRoute(async (req, res) => {
   const [couriers] = await pool.execute(
     `SELECT courier_id AS id, availability_status,
+       ST_Latitude(current_location) AS location_lat,
+       ST_Longitude(current_location) AS location_lng,
        (SELECT AVG(r.score) FROM ratings r WHERE r.courier_id = couriers.courier_id) AS rating
      FROM couriers WHERE user_id = ?`,
     [req.user.id]
@@ -747,14 +940,40 @@ app.patch('/api/partner/services/me', requireAuth, allow('courier'), asyncRoute(
 app.patch('/api/couriers/availability', requireAuth, allow('courier'), asyncRoute(async (req, res) => {
   const status = req.body.availability_status
     || (typeof req.body.is_available === 'boolean' ? (req.body.is_available ? 'AVAILABLE' : 'OFFLINE') : '');
-  if (!['AVAILABLE', 'BUSY', 'OFFLINE'].includes(status)) {
-    return res.status(400).json({ message: 'Status ketersediaan tidak valid.' });
+  if (!['AVAILABLE', 'OFFLINE'].includes(status)) {
+    return res.status(400).json({ message: 'Kurir hanya dapat mengubah status ke tersedia atau offline.' });
   }
-  const [result] = await pool.execute(
-    'UPDATE couriers SET availability_status = ? WHERE user_id = ?',
-    [status, req.user.id]
-  );
-  if (!result.affectedRows) return res.status(404).json({ message: 'Profil kurir tidak ditemukan.' });
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [couriers] = await connection.execute(
+      'SELECT courier_id FROM couriers WHERE user_id = ? FOR UPDATE',
+      [req.user.id]
+    );
+    if (!couriers[0]) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Profil kurir tidak ditemukan.' });
+    }
+    const [[active]] = await connection.execute(
+      `SELECT COUNT(*) AS count FROM orders
+       WHERE courier_id = ? AND order_status IN ('ACCEPTED', 'ASSIGNED', 'PICKED_UP')`,
+      [couriers[0].courier_id]
+    );
+    if (Number(active.count) > 0) {
+      await connection.rollback();
+      return res.status(409).json({ message: 'Selesaikan pesanan aktif sebelum mengubah ketersediaan.' });
+    }
+    await connection.execute(
+      'UPDATE couriers SET availability_status = ? WHERE courier_id = ?',
+      [status, couriers[0].courier_id]
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
   return res.json({ message: 'Status ketersediaan diperbarui.' });
 }));
 
@@ -783,7 +1002,7 @@ app.get('/api/admin/overview', requireAuth, allow('admin'), asyncRoute(async (re
       (SELECT COUNT(*) FROM partner_services) AS partners,
       (SELECT COUNT(*) FROM partner_services WHERE verification_status = 'pending') AS pending_partners,
       (SELECT COUNT(*) FROM orders) AS orders,
-      (SELECT COUNT(*) FROM orders WHERE order_status IN ('ASSIGNED', 'PICKED_UP')) AS active_orders,
+      (SELECT COUNT(*) FROM orders WHERE order_status IN ('PENDING', 'ACCEPTED', 'ASSIGNED', 'PICKED_UP')) AS active_orders,
       (SELECT COALESCE(SUM(delivery_fee), 0) FROM payments WHERE payment_status = 'PAID') AS paid_total`
   );
   const [locations] = await pool.query(
@@ -804,10 +1023,12 @@ app.get('/api/admin/overview', requireAuth, allow('admin'), asyncRoute(async (re
      SELECT 'pickup', o.order_id, CONCAT('CG-', LPAD(o.order_id, 6, '0'), ' · pickup'),
      ST_Latitude(o.pickup_location), ST_Longitude(o.pickup_location)
      FROM orders o
+     WHERE o.order_status IN ('PENDING', 'ACCEPTED', 'ASSIGNED', 'PICKED_UP')
      UNION ALL
      SELECT 'destination', o.order_id, CONCAT('CG-', LPAD(o.order_id, 6, '0'), ' · tujuan'),
      ST_Latitude(o.destination_location), ST_Longitude(o.destination_location)
      FROM orders o
+     WHERE o.order_status IN ('PENDING', 'ACCEPTED', 'ASSIGNED', 'PICKED_UP')
      ORDER BY label`
   );
   const [zoneRows] = await pool.query(
@@ -917,7 +1138,7 @@ app.post('/api/ratings', requireAuth, allow('customer'), asyncRoute(async (req, 
   const score = Number(req.body.score);
   if (!Number.isInteger(score) || score < 1 || score > 5) return res.status(400).json({ message: 'Nilai ulasan harus 1 sampai 5.' });
   const [orders] = await pool.execute(
-    "SELECT order_id, courier_id FROM orders WHERE order_id = ? AND customer_id = ? AND order_status = 'DELIVERED'",
+    "SELECT order_id, courier_id FROM orders WHERE order_id = ? AND customer_id = ? AND order_status IN ('DELIVERED', 'COMPLETED')",
     [orderId, req.user.id]
   );
   if (!orders[0]) return res.status(404).json({ message: 'Pesanan selesai tidak ditemukan.' });
