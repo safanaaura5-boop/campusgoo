@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Bike, LocateFixed, MapPin, PackageCheck, RefreshCw, Route } from 'lucide-react';
+import { Bike, CircleDollarSign, LocateFixed, MapPin, PackageCheck, RefreshCw, Route } from 'lucide-react';
 import { apiRequest } from '../api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 import MapViewer from '../components/MapViewer.jsx';
@@ -80,6 +80,8 @@ export default function CourierDashboardPage() {
     vehicle_type: 'MOTORCYCLE'
   }] : [];
   const deliveredCount = orders.filter((order) => ['completed', 'delivered'].includes(order.status)).length;
+  const completedDeliveries = Number(courier?.completed_deliveries ?? deliveredCount);
+  const courierEarnings = Number(courier?.total_earnings || 0);
   const route = useMemo(() => routeCollection(selectedOrder), [selectedOrder]);
 
   const perform = async (operation, successMessage) => {
@@ -161,8 +163,9 @@ export default function CourierDashboardPage() {
           <div><span>Status kurir</span><strong>{activeOrders.length ? availabilityLabels.BUSY : availabilityLabels[courier?.availability_status]}</strong><small>{activeOrders.length ? 'Selesaikan order aktif untuk mengubah status.' : 'Atur apakah Anda menerima pesanan baru.'}</small></div>
           <button type="button" className={`button-primary ${courier?.availability_status === 'AVAILABLE' ? 'button-secondary' : ''}`} onClick={changeAvailability} disabled={busy || activeOrders.length > 0}>{courier?.availability_status === 'AVAILABLE' ? 'Jadi offline' : 'Aktif menerima order'}</button>
         </article>
-        <article className="panel courier-quick-stat"><span><Route size={19} /> Pesanan aktif</span><strong>{activeOrders.length}</strong></article>
-        <article className="panel courier-quick-stat"><span><PackageCheck size={19} /> Selesai diantar</span><strong>{deliveredCount}</strong></article>
+        <article className="panel courier-quick-stat"><span><Route size={19} /> Pesanan aktif</span><strong>{Number(courier?.active_orders ?? activeOrders.length)}</strong></article>
+        <article className="panel courier-quick-stat"><span><PackageCheck size={19} /> Selesai diantar</span><strong>{completedDeliveries}</strong></article>
+        <article className="panel courier-quick-stat"><span><CircleDollarSign size={19} /> Pendapatan ongkos</span><strong>{formatRupiah(courierEarnings)}</strong></article>
       </section>
 
       <div className="courier-columns">

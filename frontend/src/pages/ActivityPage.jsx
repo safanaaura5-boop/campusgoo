@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ClipboardList, MapPin, PackageCheck, RefreshCw, Star } from 'lucide-react';
+import { ClipboardList, MapPin, PackageCheck, RefreshCw, Star, XCircle } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { apiRequest } from '../api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
@@ -15,6 +15,7 @@ export default function ActivityPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [ratingOrder, setRatingOrder] = useState(null);
+  const [cancelingId, setCancelingId] = useState(null);
   const [message, setMessage] = useState('');
 
   const refresh = useCallback(async (background = false) => {
@@ -68,6 +69,21 @@ export default function ActivityPage() {
     }
   };
 
+  const cancelOrder = async (order) => {
+    setCancelingId(order.id);
+    setError('');
+    setMessage('');
+    try {
+      const result = await apiRequest(`/orders/${order.id}/cancel`, { method: 'PATCH' });
+      setMessage(result.message);
+      await refresh(true);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setCancelingId(null);
+    }
+  };
+
   const isCustomer = user.role === 'customer';
   return (
     <div className="page-stack">
@@ -109,6 +125,14 @@ export default function ActivityPage() {
                 routes={route}
                 className="activity-map"
               />}
+              {isCustomer && order.status === 'pending' && <button
+                type="button"
+                className="button-danger compact cancel-order-button"
+                disabled={cancelingId === order.id}
+                onClick={() => cancelOrder(order)}
+              >
+                <XCircle size={15} />{cancelingId === order.id ? 'Membatalkan…' : 'Batalkan Pesanan'}
+              </button>}
               {canRate && <button className="button-secondary compact" onClick={() => setRatingOrder(order)}><Star size={15} /> Beri rating kurir</button>}
             </article>
           );

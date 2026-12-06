@@ -54,6 +54,7 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     let active = true;
+    let timer;
     const refresh = async () => {
       try {
         await load();
@@ -61,12 +62,14 @@ export default function AdminDashboardPage() {
       } catch (requestError) {
         if (active) setError(requestError.message);
       } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          timer = window.setTimeout(refresh, 6000);
+        }
       }
     };
     refresh();
-    const timer = window.setInterval(refresh, 12000);
-    return () => { active = false; window.clearInterval(timer); };
+    return () => { active = false; window.clearTimeout(timer); };
   }, [load]);
 
   const mapMarkers = useMemo(() => locations.map((item) => ({

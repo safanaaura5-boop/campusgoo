@@ -186,6 +186,19 @@ td { padding: 13px 10px; border-top: 1px solid #f0eadc; font-size: 14px; }
 .admin-table-panel td input, .admin-table-panel td select { max-width: 150px; min-height: 35px; padding: 6px 8px; border: 1px solid #e8e2d6; border-radius: 9px; background: #fff; }
 .route-geometry { display: block; max-width: 210px; overflow-wrap: anywhere; color: #77736b; font-size: 11px; }
 
+.radius-search-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid #e8edf2; border-radius: 12px; color: #53616d; font-size: 11px; font-weight: 750; }
+.radius-search-controls > div { display: flex; gap: 5px; flex: 0 0 auto; }
+.radius-search-controls button { min-width: 52px; min-height: 34px; padding: 0 10px; border: 1px solid #dce5ed; border-radius: 9px; color: #53616d; background: white; font-size: 11px; font-weight: 850; }
+.radius-search-controls button.active { border-color: #83b4df; color: #245c87; background: #eaf5ff; }
+.radius-search-hint { color: #66717b; font-size: 11px; line-height: 1.5; }
+.order-zone-status { display: grid; gap: 7px; }
+.pricing-breakdown { display: grid; gap: 4px; padding: 11px 12px; border: 1px solid #f0eadc; border-radius: 11px; background: #fffaf0; }
+.pricing-breakdown span { color: #514a3e; font-size: 11px; font-weight: 850; }
+.pricing-breakdown small { color: #77736b; font-size: 10px; line-height: 1.45; }
+.cancel-order-button { margin-top: 10px; }
+.courier-quick-stat strong { overflow-wrap: anywhere; }
+.admin-table-panel, .activity-card, .panel { min-width: 0; }
+
 @media (max-width: 850px) {
   .order-booking-grid { grid-template-columns: 1fr; }
   .courier-summary-grid { grid-template-columns: 1fr 1fr; }
@@ -198,6 +211,19 @@ td { padding: 13px 10px; border-top: 1px solid #f0eadc; font-size: 14px; }
   .courier-status-card > button { width: 100%; }
   .page-title-row { align-items: flex-start; flex-direction: column; }
   .activity-header-actions { width: 100%; }
+  .radius-search-controls { align-items: flex-start; flex-direction: column; }
+  .radius-search-controls > div { width: 100%; }
+  .radius-search-controls button { flex: 1; min-height: 40px; }
+  .booking-map, .activity-map, .courier-map, .admin-map { max-width: 100%; }
+  .admin-table-panel { padding: 14px; }
+  .admin-table-panel td, .admin-table-panel th { padding: 10px 8px; }
+  .nearby-order-card .button-primary, .cancel-order-button { width: 100%; min-height: 42px; }
+}
+
+@media (max-width: 760px) {
+  .auth-mobile-nav { display: flex; width: min(100% - 24px, 600px); min-width: 0; justify-content: flex-start; overflow-x: auto; margin: 0 auto; padding: 0 0 9px; scrollbar-width: thin; }
+  .auth-mobile-nav .nav-link { flex: 0 0 auto; min-height: 39px; padding: 0 11px; font-size: 11px; white-space: nowrap; }
+  .auth-header-main { min-height: 62px; }
 }
 
 /* Role-based mock app */

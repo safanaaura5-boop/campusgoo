@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import L from 'leaflet';
-import { GeoJSON, MapContainer, Marker, Polyline, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet';
+import { Circle, GeoJSON, MapContainer, Marker, Polyline, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import { MapPin, WifiOff } from 'lucide-react';
 import { CAMPUS_CENTER } from '../data/campus.js';
 import 'leaflet/dist/leaflet.css';
 
 const campusBounds = L.latLngBounds(
-  [CAMPUS_CENTER.lat - 0.012, CAMPUS_CENTER.lng - 0.012],
-  [CAMPUS_CENTER.lat + 0.012, CAMPUS_CENTER.lng + 0.012]
+  [CAMPUS_CENTER.lat - 0.07, CAMPUS_CENTER.lng - 0.07],
+  [CAMPUS_CENTER.lat + 0.07, CAMPUS_CENTER.lng + 0.07]
 );
 const zoneStyle = {
   color: '#b8740b',
@@ -21,6 +21,13 @@ const routeStyle = {
   weight: 4,
   opacity: 0.78,
   dashArray: '8 6'
+};
+const radiusStyle = {
+  color: '#3276b1',
+  weight: 2,
+  dashArray: '6 5',
+  fillColor: '#4b9be0',
+  fillOpacity: 0.08
 };
 
 function geoJsonPoints(...collections) {
@@ -73,7 +80,7 @@ function MapClickHandler({ onMapClick }) {
   return null;
 }
 
-function MapViewport({ points, center, pickup, destination }) {
+function MapViewport({ points, center, pickup, destination, radiusCenter, radiusMeters }) {
   const map = useMap();
   const pointKey = points.map((point) => `${point.lat},${point.lng}`).join(';');
   const routeKey = pickup && destination
@@ -83,10 +90,16 @@ function MapViewport({ points, center, pickup, destination }) {
   useEffect(() => {
     map.invalidateSize();
     if (pickup && destination) {
-      map.fitBounds(
-        L.latLngBounds([[pickup.lat, pickup.lng], [destination.lat, destination.lng]]).pad(0.35),
-        { maxZoom: 16, animate: false }
-      );
+      const bounds = L.latLngBounds([[pickup.lat, pickup.lng], [destination.lat, destination.lng]]);
+      if (radiusCenter && radiusMeters > 0) {
+        const latitudeDelta = radiusMeters / 111320;
+        const longitudeDelta = radiusMeters / (111320 * Math.max(Math.cos(radiusCenter.lat * Math.PI / 180), 0.01));
+        bounds.extend([
+          [radiusCenter.lat - latitudeDelta, radiusCenter.lng - longitudeDelta],
+          [radiusCenter.lat + latitudeDelta, radiusCenter.lng + longitudeDelta]
+        ]);
+      }
+      map.fitBounds(bounds.pad(0.08), { maxZoom: 16, animate: false });
       return;
     }
     if (center) {
@@ -95,7 +108,7 @@ function MapViewport({ points, center, pickup, destination }) {
     }
     const bounds = points.length ? L.latLngBounds(points.map((point) => [point.lat, point.lng])) : campusBounds;
     map.fitBounds(bounds.pad(points.length > 1 ? 0.24 : 0.5), { maxZoom: 16, animate: false });
-  }, [map, pointKey, routeKey, center?.lat, center?.lng, pickup?.lat, pickup?.lng, destination?.lat, destination?.lng]);
+  }, [map, pointKey, routeKey, center?.lat, center?.lng, pickup?.lat, pickup?.lng, destination?.lat, destination?.lng, radiusCenter?.lat, radiusCenter?.lng, radiusMeters]);
 
   return null;
 }
@@ -108,6 +121,8 @@ export default function MapViewer({
   couriers = [],
   zones,
   routes,
+  radiusCenter,
+  radiusMeters = 0,
   pointMode,
   onMapClick,
   className = ''
@@ -152,9 +167,10 @@ export default function MapViewer({
           eventHandlers={{ tileerror: () => setTileUnavailable(true), tileload: () => setTileUnavailable(!navigator.onLine) }}
         />
         <MapClickHandler onMapClick={onMapClick} />
-        <MapViewport points={points} center={center} pickup={pickup} destination={destination} />
+        <MapViewport points={points} center={center} pickup={pickup} destination={destination} radiusCenter={radiusCenter} radiusMeters={radiusMeters} />
         {zones?.features?.length > 0 && <GeoJSON data={zones} style={zoneStyle} onEachFeature={bindFeaturePopup} />}
         {routes?.features?.length > 0 && <GeoJSON data={routes} style={routeStyle} onEachFeature={bindFeaturePopup} />}
+        {radiusCenter && radiusMeters > 0 && <Circle center={[radiusCenter.lat, radiusCenter.lng]} radius={radiusMeters} pathOptions={radiusStyle} />}
         {pickup && <Marker position={[pickup.lat, pickup.lng]} icon={pinIcon('pickup')}><Popup>Titik penjemputan</Popup></Marker>}
         {destination && <Marker position={[destination.lat, destination.lng]} icon={pinIcon('destination')}><Popup>Titik tujuan</Popup></Marker>}
         {routeGeometry.length > 1 && <Polyline positions={routeGeometry} pathOptions={{ color: '#f47721', weight: 5, opacity: 0.9, dashArray: '9 7' }} />}

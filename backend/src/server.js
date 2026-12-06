@@ -80,6 +80,49 @@ function radiusBoundsWkt(latitude, longitude, radiusKm) {
   return `POLYGON((${coordinates}))`;
 }
 
+async function validateServicePoints(executor, pickupWkt, destinationWkt) {
+  const [[validation]] = await executor.execute(
+    `WITH points AS (
+       SELECT
+         ST_GeomFromText(?, 4326, 'axis-order=long-lat') AS pickup_point,
+         ST_GeomFromText(?, 4326, 'axis-order=long-lat') AS destination_point
+     )
+     SELECT
+       EXISTS (
+         SELECT 1 FROM campus_zones z CROSS JOIN points p
+         WHERE z.is_active = 1 AND ST_Contains(z.boundary, p.pickup_point)
+       ) AS pickup_inside,
+       EXISTS (
+         SELECT 1 FROM campus_zones z CROSS JOIN points p
+         WHERE z.is_active = 1 AND ST_Within(p.destination_point, z.boundary)
+       ) AS destination_inside,
+       COALESCE((
+         SELECT GROUP_CONCAT(z.zone_name ORDER BY z.zone_name SEPARATOR ', ')
+         FROM campus_zones z CROSS JOIN points p
+         WHERE z.is_active = 1 AND ST_Contains(z.boundary, p.pickup_point)
+       ), '') AS pickup_zones,
+       COALESCE((
+         SELECT GROUP_CONCAT(z.zone_name ORDER BY z.zone_name SEPARATOR ', ')
+         FROM campus_zones z CROSS JOIN points p
+         WHERE z.is_active = 1 AND ST_Within(p.destination_point, z.boundary)
+       ), '') AS destination_zones
+     FROM points`,
+    [pickupWkt, destinationWkt]
+  );
+  return {
+    pickup: {
+      inside: Boolean(validation.pickup_inside),
+      zones: validation.pickup_zones ? validation.pickup_zones.split(', ') : [],
+      predicate: 'ST_Contains'
+    },
+    destination: {
+      inside: Boolean(validation.destination_inside),
+      zones: validation.destination_zones ? validation.destination_zones.split(', ') : [],
+      predicate: 'ST_Within'
+    }
+  };
+}
+
 app.get('/api/health', (req, res) => res.json({ status: 'ok', service: 'CampusGo API' }));
 
 app.post('/api/auth/register', asyncRoute(async (req, res) => {
@@ -402,13 +445,19 @@ app.get('/api/spatial/distance', requireAuth, asyncRoute(async (req, res) => {
   const distanceMeters = Number(measurement.distance_meters);
   const distanceKm = distanceMeters / 1000;
   const durationSeconds = Math.max(60, Math.ceil((distanceKm / 15) * 3600) + 180);
+  const pricing = {
+    base_fee: 5000,
+    per_km_fee: 1000,
+    billable_km: Math.ceil(distanceKm)
+  };
   return res.json({
     origin,
     destination,
     distance_meters: distanceMeters,
     distance_km: distanceKm,
     duration_seconds: durationSeconds,
-    delivery_fee: 5000 + Math.ceil(distanceKm) * 1000,
+    delivery_fee: pricing.base_fee + pricing.per_km_fee * pricing.billable_km,
+    pricing,
     route: {
       type: 'Feature',
       geometry: typeof measurement.geojson === 'string' ? JSON.parse(measurement.geojson) : measurement.geojson,
@@ -423,6 +472,24 @@ app.get('/api/spatial/zones', requireAuth, asyncRoute(async (req, res) => {
      FROM campus_zones WHERE is_active = 1 ORDER BY zone_name`
   );
   return res.json({ zones: featureCollection(zones) });
+}));
+
+app.post('/api/spatial/validate-order-points', requireAuth, allow('customer'), asyncRoute(async (req, res) => {
+  const { pickup_lat, pickup_lng, destination_lat, destination_lng } = req.body;
+  if (
+    !validCoordinate(pickup_lat, -90, 90) ||
+    !validCoordinate(pickup_lng, -180, 180) ||
+    !validCoordinate(destination_lat, -90, 90) ||
+    !validCoordinate(destination_lng, -180, 180)
+  ) {
+    return res.status(400).json({ message: 'Titik jemput dan tujuan harus memiliki koordinat yang valid.' });
+  }
+  const validation = await validateServicePoints(
+    pool,
+    `POINT(${Number(pickup_lng)} ${Number(pickup_lat)})`,
+    `POINT(${Number(destination_lng)} ${Number(destination_lat)})`
+  );
+  return res.json({ valid: validation.pickup.inside && validation.destination.inside, ...validation });
 }));
 
 app.get('/api/spatial/zones/:id/contains', requireAuth, asyncRoute(async (req, res) => {
@@ -527,6 +594,15 @@ app.post('/api/orders', requireAuth, allow('customer'), asyncRoute(async (req, r
         return res.status(409).json({ message: 'Layanan yang dipilih tidak tersedia atau belum terverifikasi.' });
       }
     }
+    const zoneValidation = await validateServicePoints(connection, pickupWkt, destinationWkt);
+    if (!zoneValidation.pickup.inside || !zoneValidation.destination.inside) {
+      const outside = [
+        !zoneValidation.pickup.inside && 'titik jemput',
+        !zoneValidation.destination.inside && 'titik tujuan'
+      ].filter(Boolean).join(' dan ');
+      await connection.rollback();
+      return res.status(400).json({ message: `${outside} berada di luar zona layanan kampus.` });
+    }
     const [[distance]] = await connection.execute(
       `SELECT ST_Distance_Sphere(
          ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
@@ -583,7 +659,12 @@ app.post('/api/orders', requireAuth, allow('customer'), asyncRoute(async (req, r
       status: 'pending',
       total_price: deliveryFee,
       distance_km: distanceKm,
-      duration_seconds: durationSeconds
+      duration_seconds: durationSeconds,
+      pricing: {
+        base_fee: 5000,
+        per_km_fee: 1000,
+        billable_km: Math.ceil(distanceKm)
+      }
     }
   });
 }));
@@ -711,6 +792,40 @@ app.post('/api/orders/:id/accept', requireAuth, allow('courier'), asyncRoute(asy
     connection.release();
   }
   return res.json({ message: 'Pesanan berhasil diterima.' });
+}));
+
+app.patch('/api/orders/:id/cancel', requireAuth, allow('customer'), asyncRoute(async (req, res) => {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [orders] = await connection.execute(
+      `SELECT order_id FROM orders
+       WHERE order_id = ? AND customer_id = ? AND order_status = 'PENDING'
+       FOR UPDATE`,
+      [req.params.id, req.user.id]
+    );
+    if (!orders[0]) {
+      await connection.rollback();
+      return res.status(409).json({ message: 'Pesanan hanya dapat dibatalkan oleh pemilik saat masih menunggu kurir.' });
+    }
+    await connection.execute(
+      `UPDATE orders SET order_status = 'CANCELLED'
+       WHERE order_id = ? AND customer_id = ?`,
+      [req.params.id, req.user.id]
+    );
+    await connection.execute(
+      `UPDATE payments SET payment_status = 'CANCELLED', paid_at = NULL
+       WHERE order_id = ? AND payment_status = 'PENDING'`,
+      [req.params.id]
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+  return res.json({ message: 'Pesanan dibatalkan.' });
 }));
 
 app.patch('/api/orders/:id/assign', requireAuth, allow('admin'), asyncRoute(async (req, res) => {
@@ -879,6 +994,16 @@ app.get('/api/couriers/me', requireAuth, allow('courier'), asyncRoute(async (req
     `SELECT courier_id AS id, availability_status,
        ST_Latitude(current_location) AS location_lat,
        ST_Longitude(current_location) AS location_lng,
+       (SELECT COUNT(*) FROM orders o
+        WHERE o.courier_id = couriers.courier_id
+          AND o.order_status IN ('ACCEPTED', 'ASSIGNED', 'PICKED_UP')) AS active_orders,
+       (SELECT COUNT(*) FROM orders o
+        WHERE o.courier_id = couriers.courier_id
+          AND o.order_status IN ('COMPLETED', 'DELIVERED')) AS completed_deliveries,
+       (SELECT COALESCE(SUM(p.delivery_fee), 0)
+        FROM orders o JOIN payments p ON p.order_id = o.order_id
+        WHERE o.courier_id = couriers.courier_id
+          AND o.order_status IN ('COMPLETED', 'DELIVERED')) AS total_earnings,
        (SELECT AVG(r.score) FROM ratings r WHERE r.courier_id = couriers.courier_id) AS rating
      FROM couriers WHERE user_id = ?`,
     [req.user.id]

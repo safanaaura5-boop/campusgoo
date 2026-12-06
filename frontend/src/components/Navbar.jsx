@@ -16,17 +16,16 @@ const navigation = {
   admin: [{ to: '/admin/dashboard', label: 'Monitoring & transaksi', icon: MapPinned }]
 };
 
-export default function Navbar({ role }) {
+export default function Navbar({ role, variant = 'both' }) {
   const links = navigation[String(role || '').toLowerCase()] || [];
   const renderLinks = () => links.map(({ to, label, icon: Icon }) => (
     <NavLink key={to} to={to} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
       <Icon size={17} />{label}
     </NavLink>
   ));
-  return (
-    <>
-      <nav className="desktop-nav auth-nav" aria-label="Navigasi akun">{renderLinks()}</nav>
-      <nav className="mobile-nav auth-mobile-nav" aria-label="Navigasi akun">{renderLinks()}</nav>
-    </>
-  );
+  const desktopNav = <nav className="desktop-nav auth-nav" aria-label="Navigasi akun">{renderLinks()}</nav>;
+  const mobileNav = <nav className="mobile-nav auth-mobile-nav" aria-label="Navigasi akun">{renderLinks()}</nav>;
+  if (variant === 'desktop') return desktopNav;
+  if (variant === 'mobile') return mobileNav;
+  return <>{desktopNav}{mobileNav}</>;
 }
