@@ -12,7 +12,15 @@ Copy `backend/.env.example` to `backend/.env`, set a private random `JWT_SECRET`
 
 ## Run locally
 
-In separate terminals:
+To build the frontend and serve the complete site and API from `http://localhost:4000`:
+
+```powershell
+cd frontend
+npm install
+npm run build
+```
+
+Then start the backend:
 
 ```powershell
 cd backend
@@ -20,13 +28,9 @@ npm install
 npm run dev
 ```
 
-```powershell
-cd frontend
-npm install
-npm run dev
-```
+Open `http://localhost:4000`. Express serves `frontend/dist` and falls back to the SPA entry point for frontend routes while keeping unknown `/api/*` requests as JSON 404 responses.
 
-The API listens on `http://localhost:4000`; Vite normally serves `http://localhost:5173`. Configure `VITE_API_URL` in `frontend/.env` if the API uses another address.
+For frontend development with Vite, `cd frontend; npm run dev` serves port 5173 and proxies `/api` requests to `http://localhost:4000`. API requests use the relative `/api` path by default; set `VITE_API_URL` only when using a separate API origin.
 
 ## Roles and account pages
 

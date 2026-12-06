@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { apiRequest } from '../api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 import MapViewer from '../components/MapViewer.jsx';
-import { CAMPUS_CENTER } from '../data/mockDatabase.js';
+import { CAMPUS_CENTER } from '../data/campus.js';
 import { formatRupiah, paymentMethodLabels } from '../utils/formatters.js';
 
 const initialPoint = { lat: CAMPUS_CENTER.lat, lng: CAMPUS_CENTER.lng };

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LocateFixed, MapPin, Route, Search } from 'lucide-react';
 import { apiRequest } from '../api.js';
-import { CAMPUS_CENTER } from '../data/mockDatabase.js';
+import { CAMPUS_CENTER } from '../data/campus.js';
 import MapViewer from './MapViewer.jsx';
 
 const radiusOptions = [1, 3, 5];

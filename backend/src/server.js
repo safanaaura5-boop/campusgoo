@@ -4,6 +4,7 @@ const bcrypt = require('bcryptjs');
 const cors = require('cors');
 const express = require('express');
 const jwt = require('jsonwebtoken');
+const path = require('path');
 const pool = require('./db');
 
 const app = express();
@@ -1149,7 +1150,14 @@ app.post('/api/ratings', requireAuth, allow('customer'), asyncRoute(async (req, 
   return res.status(201).json({ message: 'Terima kasih atas ulasan Anda.' });
 }));
 
-app.use((req, res) => res.status(404).json({ message: 'Endpoint tidak ditemukan.' }));
+const frontendDist = path.resolve(__dirname, '../../frontend/dist');
+app.use('/api', (req, res) => res.status(404).json({ message: 'Endpoint tidak ditemukan.' }));
+app.use(express.static(frontendDist));
+app.get(/^\/(?!api(?:\/|$)).*/, (req, res, next) => {
+  res.sendFile(path.join(frontendDist, 'index.html'), (error) => {
+    if (error) next(error);
+  });
+});
 app.use((error, req, res, next) => {
   console.error(error);
   if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: 'Data sudah terdaftar.' });

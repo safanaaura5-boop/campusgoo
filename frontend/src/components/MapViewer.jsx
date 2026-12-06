@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import L from 'leaflet';
 import { GeoJSON, MapContainer, Marker, Polyline, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import { MapPin, WifiOff } from 'lucide-react';
-import { CAMPUS_CENTER } from '../data/mockDatabase.js';
+import { CAMPUS_CENTER } from '../data/campus.js';
 import 'leaflet/dist/leaflet.css';
 
 const campusBounds = L.latLngBounds(
