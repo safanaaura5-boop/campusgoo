@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, LocateFixed, MapPin, PackagePlus, Route } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Copy, LocateFixed, MapPin, PackagePlus, Route, Search } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { apiRequest } from '../api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 import MapViewer from '../components/MapViewer.jsx';
 import { CAMPUS_CENTER, CAMPUS_PRESETS } from '../data/campus.js';
-import { formatRupiah, paymentMethodLabels } from '../utils/formatters.js';
+import { formatRupiah } from '../utils/formatters.js';
 
 const initialPoint = { lat: CAMPUS_CENTER.lat, lng: CAMPUS_CENTER.lng };
 const formatDuration = (seconds) => {
@@ -28,7 +28,15 @@ export default function CustomerPage() {
   const [pointMode, setPointMode] = useState('pickup');
   const [services, setServices] = useState([]);
   const [serviceId, setServiceId] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState('E_WALLET');
+  const [paymentMethod, setPaymentMethod] = useState('CASH');
+  const [pickupResolved, setPickupResolved] = useState(true);
+  const [destinationResolved, setDestinationResolved] = useState(true);
+  const [pickupResults, setPickupResults] = useState([]);
+  const [destinationResults, setDestinationResults] = useState([]);
+  const [searchingLocation, setSearchingLocation] = useState('');
+  const [paymentProof, setPaymentProof] = useState(null);
+  const [copyMessage, setCopyMessage] = useState('');
+  const proofInputRef = useRef(null);
   const [zones, setZones] = useState(null);
   const [measurement, setMeasurement] = useState(null);
   const [zoneValidation, setZoneValidation] = useState(null);
@@ -44,6 +52,11 @@ export default function CustomerPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const proofPreview = useMemo(() => paymentProof ? URL.createObjectURL(paymentProof) : '', [paymentProof]);
+
+  useEffect(() => () => {
+    if (proofPreview) URL.revokeObjectURL(proofPreview);
+  }, [proofPreview]);
 
   useEffect(() => {
     let active = true;
@@ -134,10 +147,14 @@ export default function CustomerPage() {
       setPickup(point);
       setPickupAddress(`Titik peta ${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`);
       setPickupPreset('');
+      setPickupResolved(true);
+      setPickupResults([]);
     } else {
       setDestination(point);
       setDestinationAddress(`Titik peta ${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`);
       setDestinationPreset('');
+      setDestinationResolved(true);
+      setDestinationResults([]);
     }
     setError('');
   };
@@ -149,12 +166,49 @@ export default function CustomerPage() {
       setPickup(preset.location);
       setPickupAddress(preset.address);
       setPickupPreset(preset.id);
+      setPickupResolved(true);
+      setPickupResults([]);
     } else {
       setDestination(preset.location);
       setDestinationAddress(preset.address);
       setDestinationPreset(preset.id);
+      setDestinationResolved(true);
+      setDestinationResults([]);
     }
     setError('');
+  };
+
+  const searchAddress = async (field) => {
+    const address = field === 'pickup' ? pickupAddress : destinationAddress;
+    setSearchingLocation(field);
+    setError('');
+    try {
+      const { results } = await apiRequest(`/geocoding/search?q=${encodeURIComponent(address)}`);
+      if (field === 'pickup') setPickupResults(results);
+      else setDestinationResults(results);
+      if (!results.length) setError(`Alamat ${field === 'pickup' ? 'jemput' : 'tujuan'} tidak ditemukan. Coba preset atau titik di peta.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSearchingLocation('');
+    }
+  };
+
+  const chooseAddress = (field, result) => {
+    const point = { lat: result.lat, lng: result.lng };
+    if (field === 'pickup') {
+      setPickup(point);
+      setPickupAddress(result.label.slice(0, 255));
+      setPickupResolved(true);
+      setPickupPreset('');
+      setPickupResults([]);
+    } else {
+      setDestination(point);
+      setDestinationAddress(result.label.slice(0, 255));
+      setDestinationResolved(true);
+      setDestinationPreset('');
+      setDestinationResults([]);
+    }
   };
 
   const useGps = () => {
@@ -169,8 +223,13 @@ export default function CustomerPage() {
         const point = { lat: coords.latitude, lng: coords.longitude };
         updateMapPoint(point);
         const address = `Lokasi GPS (${point.lat.toFixed(5)}, ${point.lng.toFixed(5)})`;
-        if (pointMode === 'pickup') setPickupAddress(address);
-        else setDestinationAddress(address);
+        if (pointMode === 'pickup') {
+          setPickupAddress(address);
+          setPickupResolved(true);
+        } else {
+          setDestinationAddress(address);
+          setDestinationResolved(true);
+        }
         setLocating(false);
       },
       (geoError) => {
@@ -183,28 +242,59 @@ export default function CustomerPage() {
     );
   };
 
+  const copyPaymentNumber = async (number) => {
+    try {
+      await navigator.clipboard.writeText(number);
+      setCopyMessage('Nomor rekening berhasil disalin.');
+    } catch (copyError) {
+      setCopyMessage('Tidak dapat menyalin otomatis. Silakan salin nomor yang tertera.');
+    }
+  };
+
+  const setProofFile = (file) => {
+    if (file && (!['image/jpeg', 'image/png'].includes(file.type) || file.size > 5 * 1024 * 1024)) {
+      setError('Bukti pembayaran harus berupa JPG/PNG dengan ukuran maksimal 5 MB.');
+      setPaymentProof(null);
+      if (proofInputRef.current) proofInputRef.current.value = '';
+      return;
+    }
+    setError('');
+    setPaymentProof(file || null);
+  };
+
   const submit = async (event) => {
     event.preventDefault();
+    if (!pickupResolved || !destinationResolved) {
+      setError('Cari dan pilih hasil alamat agar koordinat lokasi sesuai, atau pilih preset/klik peta.');
+      return;
+    }
+    if (paymentMethod !== 'CASH' && !paymentProof) {
+      setError('Unggah bukti pembayaran untuk Transfer Bank atau E-Wallet.');
+      return;
+    }
     setSubmitting(true);
     setError('');
     setMessage('');
     try {
+      const body = new FormData();
+      body.append('pickup_address', pickupAddress);
+      body.append('destination_address', destinationAddress);
+      body.append('item_description', itemDescription);
+      body.append('pickup_lat', String(pickup.lat));
+      body.append('pickup_lng', String(pickup.lng));
+      body.append('destination_lat', String(destination.lat));
+      body.append('destination_lng', String(destination.lng));
+      body.append('partner_service_id', String(Number(serviceId)));
+      body.append('payment_method', paymentMethod);
+      if (paymentProof) body.append('payment_proof', paymentProof);
       const { order } = await apiRequest('/orders', {
         method: 'POST',
-        body: JSON.stringify({
-          pickup_address: pickupAddress,
-          destination_address: destinationAddress,
-          item_description: itemDescription,
-          pickup_lat: pickup.lat,
-          pickup_lng: pickup.lng,
-          destination_lat: destination.lat,
-          destination_lng: destination.lng,
-          partner_service_id: Number(serviceId),
-          payment_method: paymentMethod
-        })
+        body
       });
       setMessage(`Pesanan ${order.order_code} dibuat. Status awal: Menunggu kurir.`);
       setItemDescription('');
+      setPaymentProof(null);
+      if (proofInputRef.current) proofInputRef.current.value = '';
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -248,8 +338,24 @@ export default function CustomerPage() {
             </label>
           </div>
           <div className="preset-grid">
-            <label className="field-label">Alamat jemput<input value={pickupAddress} onChange={(event) => setPickupAddress(event.target.value)} maxLength={255} required /></label>
-            <label className="field-label">Alamat tujuan<input value={destinationAddress} onChange={(event) => setDestinationAddress(event.target.value)} maxLength={255} required /></label>
+            <div className="location-search-field">
+              <label className="field-label" htmlFor="pickup-address">Alamat / nama lokasi jemput</label>
+              <div className="location-search-input">
+                <input id="pickup-address" value={pickupAddress} onChange={(event) => { setPickupAddress(event.target.value); setPickupResolved(false); setPickupResults([]); }} maxLength={255} required placeholder="Ketik alamat atau nama tempat" />
+                <button type="button" className="button-secondary compact" onClick={() => searchAddress('pickup')} disabled={searchingLocation === 'pickup' || pickupAddress.trim().length < 3}><Search size={14} />{searchingLocation === 'pickup' ? 'Mencari…' : 'Cari'}</button>
+              </div>
+              {!pickupResolved && <small className="location-resolution-hint">Pilih hasil pencarian supaya titik jemput di peta ikut diperbarui.</small>}
+              {pickupResults.length > 0 && <div className="location-search-results">{pickupResults.map((result, index) => <button key={`${result.lat}-${result.lng}-${index}`} type="button" onClick={() => chooseAddress('pickup', result)}>{result.label}</button>)}</div>}
+            </div>
+            <div className="location-search-field">
+              <label className="field-label" htmlFor="destination-address">Alamat / nama lokasi tujuan</label>
+              <div className="location-search-input">
+                <input id="destination-address" value={destinationAddress} onChange={(event) => { setDestinationAddress(event.target.value); setDestinationResolved(false); setDestinationResults([]); }} maxLength={255} required placeholder="Ketik alamat atau nama tempat" />
+                <button type="button" className="button-secondary compact" onClick={() => searchAddress('destination')} disabled={searchingLocation === 'destination' || destinationAddress.trim().length < 3}><Search size={14} />{searchingLocation === 'destination' ? 'Mencari…' : 'Cari'}</button>
+              </div>
+              {!destinationResolved && <small className="location-resolution-hint">Pilih hasil pencarian supaya titik tujuan di peta ikut diperbarui.</small>}
+              {destinationResults.length > 0 && <div className="location-search-results">{destinationResults.map((result, index) => <button key={`${result.lat}-${result.lng}-${index}`} type="button" onClick={() => chooseAddress('destination', result)}>{result.label}</button>)}</div>}
+            </div>
           </div>
           <div className="map-pick-controls">
             <span>Pilih titik pada peta</span>
@@ -293,7 +399,9 @@ export default function CustomerPage() {
           <div className="preset-grid payment-fields">
             <label className="field-label">Metode pembayaran
               <select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)}>
-                {Object.entries(paymentMethodLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                <option value="CASH">Tunai</option>
+                <option value="TRANSFER">Transfer Bank</option>
+                <option value="E_WALLET">E-Wallet</option>
               </select>
             </label>
             <div className="estimated-cost" aria-live="polite">
@@ -305,8 +413,19 @@ export default function CustomerPage() {
           {measurement?.pricing && <div className="pricing-breakdown">
             <span>Rincian ongkos</span>
             <small>Tarif dasar {formatRupiah(measurement.pricing.base_fee)} + {formatRupiah(measurement.pricing.per_km_fee)} × {measurement.pricing.billable_km} km (pembulatan ke atas)</small>
+            <small>Biaya admin CampusGo 10%: {formatRupiah(Math.round(measurement.delivery_fee * 0.1))} · Pendapatan bersih kurir: {formatRupiah(measurement.delivery_fee - Math.round(measurement.delivery_fee * 0.1))}</small>
           </div>}
-          <button className="button-primary full-width" type="submit" disabled={submitting || measuring || !measurement || zoneLoading || !zoneValidation?.valid || !serviceId || !services.length}>
+          {paymentMethod !== 'CASH' && <div className="payment-instructions">
+            <strong>{paymentMethod === 'TRANSFER' ? 'Rekening resmi CampusGo' : 'Tujuan E-Wallet resmi CampusGo'}</strong>
+            <span>{paymentMethod === 'TRANSFER' ? 'BRI · 1234-01-009876-53-2 · a.n. CampusGo Official' : 'DANA / GoPay · 0812-3456-7890 · a.n. CampusGo Official'}</span>
+            <button type="button" className="button-secondary compact" onClick={() => copyPaymentNumber(paymentMethod === 'TRANSFER' ? '1234-01-009876-53-2' : '0812-3456-7890')}><Copy size={14} />Salin Nomor</button>
+            {copyMessage && <small role="status">{copyMessage}</small>}
+            <label className="field-label">Upload bukti pembayaran (JPG/PNG, maks. 5 MB)
+              <input ref={proofInputRef} type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png" required onChange={(event) => setProofFile(event.target.files?.[0])} />
+            </label>
+            {proofPreview && <img className="payment-proof-preview" src={proofPreview} alt="Pratinjau bukti pembayaran" />}
+          </div>}
+          <button className="button-primary full-width" type="submit" disabled={submitting || measuring || !measurement || zoneLoading || !zoneValidation?.valid || !serviceId || !services.length || !pickupResolved || !destinationResolved || (paymentMethod !== 'CASH' && !paymentProof)}>
             <PackagePlus size={17} />{submitting ? 'Membuat pesanan…' : 'Buat pesanan'}
           </button>
         </form>

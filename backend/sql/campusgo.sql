@@ -106,6 +106,9 @@ CREATE TABLE `orders` (
   `destination_location` point NOT NULL SRID 4326,
   `item_description` varchar(255) NOT NULL,
   `order_status` enum('PENDING','ACCEPTED','ASSIGNED','PICKED_UP','COMPLETED','DELIVERED','CANCELLED') DEFAULT 'PENDING',
+  `total_amount` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `admin_fee` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `courier_earning` decimal(10,2) NOT NULL DEFAULT '0.00',
   `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
@@ -132,6 +135,10 @@ CREATE TABLE `payments` (
   `order_id` int NOT NULL,
   `payment_method` enum('CASH','TRANSFER','QRIS','E_WALLET') NOT NULL,
   `delivery_fee` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `total_amount` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `admin_fee` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `courier_earning` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `payment_proof_url` varchar(512) DEFAULT NULL,
   `payment_status` enum('PENDING','PAID','CANCELLED') DEFAULT 'PENDING',
   `paid_at` timestamp NULL DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -147,6 +154,17 @@ INSERT INTO `payments` (`payment_id`, `order_id`, `payment_method`, `delivery_fe
 (4, 4, 'QRIS', 5000.00, 'PENDING', NULL),
 (5, 5, 'TRANSFER', 5000.00, 'CANCELLED', NULL),
 (6, 6, 'E_WALLET', 5000.00, 'PAID', '2026-11-02 04:30:00');
+
+UPDATE `payments`
+SET `total_amount` = `delivery_fee`,
+    `admin_fee` = ROUND(`delivery_fee` * 0.10, 2),
+    `courier_earning` = `delivery_fee` - ROUND(`delivery_fee` * 0.10, 2);
+
+UPDATE `orders` o
+JOIN `payments` p ON p.`order_id` = o.`order_id`
+SET o.`total_amount` = p.`total_amount`,
+    o.`admin_fee` = p.`admin_fee`,
+    o.`courier_earning` = p.`courier_earning`;
 
 -- --------------------------------------------------------
 

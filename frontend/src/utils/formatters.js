@@ -53,7 +53,7 @@ export const paymentStatusLabels = {
 
 export const paymentMethodLabels = {
   CASH: 'Tunai',
-  TRANSFER: 'Transfer',
+  TRANSFER: 'Transfer Bank',
   QRIS: 'QRIS',
   E_WALLET: 'E-wallet'
 };

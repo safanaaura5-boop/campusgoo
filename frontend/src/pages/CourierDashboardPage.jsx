@@ -165,7 +165,7 @@ export default function CourierDashboardPage() {
         </article>
         <article className="panel courier-quick-stat"><span><Route size={19} /> Pesanan aktif</span><strong>{Number(courier?.active_orders ?? activeOrders.length)}</strong></article>
         <article className="panel courier-quick-stat"><span><PackageCheck size={19} /> Selesai diantar</span><strong>{completedDeliveries}</strong></article>
-        <article className="panel courier-quick-stat"><span><CircleDollarSign size={19} /> Pendapatan ongkos</span><strong>{formatRupiah(courierEarnings)}</strong></article>
+        <article className="panel courier-quick-stat"><span><CircleDollarSign size={19} /> Pendapatan bersih kurir</span><strong>{formatRupiah(courierEarnings)}</strong><small>Sesudah potongan admin CampusGo 10% pada order lunas.</small></article>
       </section>
 
       <div className="courier-columns">
@@ -177,6 +177,8 @@ export default function CourierDashboardPage() {
                 <div className="activity-card-head"><strong>{order.order_code} · {order.distance_meters < 1000 ? `${Math.round(order.distance_meters)} m` : `${(order.distance_meters / 1000).toFixed(2)} km`}</strong><strong>{formatRupiah(order.delivery_fee)}</strong></div>
                 <p>{order.item_description}</p>
                 <div className="activity-route"><span><MapPin size={14} />{order.pickup_address}</span><span><MapPin size={14} />{order.dropoff_address}</span></div>
+                <small>Admin CampusGo {formatRupiah(order.admin_fee)} · Pendapatan bersih kurir {formatRupiah(order.courier_earning)}</small>
+                {order.payment_proof_url && <a className="payment-proof-link" href={order.payment_proof_url} target="_blank" rel="noreferrer">Lihat bukti pembayaran</a>}
                 <small>{order.service_name || 'Pesanan umum'} · {new Date(order.created_at).toLocaleString('id-ID')}</small>
                 <button className="button-primary compact" type="button" onClick={() => acceptOrder(order)} disabled={busy || courier?.availability_status !== 'AVAILABLE'}>Terima Order</button>
               </article>
@@ -189,6 +191,8 @@ export default function CourierDashboardPage() {
                 <div className="activity-card-head"><strong>{order.order_code}</strong><StatusBadge status={order.status} /></div>
                 <p>{order.item_description}</p>
                 <div className="activity-route"><span><MapPin size={14} />{order.pickup_address}</span><span><MapPin size={14} />{order.dropoff_address}</span></div>
+                <small>Metode: {order.payment_method === 'transfer' ? 'Transfer Bank' : order.payment_method === 'e_wallet' ? 'E-Wallet' : 'Tunai'} · Pendapatan bersih {formatRupiah(order.courier_earning)}</small>
+                {order.payment_proof_url && <a className="payment-proof-link" href={order.payment_proof_url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>Lihat bukti pembayaran</a>}
                 {order.status === 'accepted' || order.status === 'assigned'
                   ? <button className="button-primary compact" type="button" onClick={(event) => { event.stopPropagation(); updateStatus(order, 'picked_up', 'Barang sudah dijemput.'); }} disabled={busy}>Ambil Barang</button>
                   : <button className="button-primary compact" type="button" onClick={(event) => { event.stopPropagation(); updateStatus(order, 'completed', 'Pengantaran selesai. Status kurir kembali tersedia.'); }} disabled={busy}>Selesaikan Pengantaran</button>}

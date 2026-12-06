@@ -160,7 +160,8 @@ export default function AdminDashboardPage() {
     { label: 'Total pesanan', value: overview.orders, icon: MapPinned },
     { label: 'Pesanan aktif', value: overview.active_orders, icon: PackageCheck },
     { label: 'Menunggu verifikasi', value: overview.pending_partners, icon: BadgeCheck },
-    { label: 'Pembayaran lunas', value: formatRupiah(overview.paid_total), icon: CircleDollarSign }
+    { label: 'Pembayaran lunas', value: formatRupiah(overview.paid_total), icon: CircleDollarSign },
+    { label: 'Pendapatan biaya admin CampusGo', value: formatRupiah(overview.total_admin_fees), icon: CircleDollarSign }
   ] : [];
 
   return (
@@ -205,15 +206,15 @@ export default function AdminDashboardPage() {
 
       <section className="panel admin-table-panel">
         <div className="section-heading"><span className="section-icon"><MapPinned size={20} /></span><div><h2>Monitoring seluruh pesanan</h2><p>Status order dan pembayaran dari tabel orders/payments.</p></div></div>
-        <div className="table-wrap"><table><thead><tr><th>Order</th><th>Pelanggan / kurir</th><th>Layanan</th><th>Status</th><th>Pembayaran</th><th>Ongkir</th></tr></thead>
-          <tbody>{orders.map((order) => <tr key={order.id}><td><strong>{order.order_code}</strong><small>{order.item_description}</small></td><td>{order.customer_name}<small>{order.courier_name || 'Kurir belum menerima'}</small></td><td>{order.service_name || 'Umum'}</td><td><StatusBadge status={order.status} /></td><td><StatusBadge status={(order.payment_status || 'pending').toUpperCase()} kind="payment" /></td><td>{formatRupiah(order.delivery_fee)}</td></tr>)}</tbody>
+        <div className="table-wrap"><table><thead><tr><th>Order</th><th>Pelanggan / kurir</th><th>Layanan</th><th>Status</th><th>Pembayaran</th><th>Total / admin / kurir</th><th>Bukti</th></tr></thead>
+          <tbody>{orders.map((order) => <tr key={order.id}><td><strong>{order.order_code}</strong><small>{order.item_description}</small></td><td>{order.customer_name}<small>{order.courier_name || 'Kurir belum menerima'}</small></td><td>{order.service_name || 'Umum'}</td><td><StatusBadge status={order.status} /></td><td><StatusBadge status={(order.payment_status || 'pending').toUpperCase()} kind="payment" /></td><td>{formatRupiah(order.total_amount || order.delivery_fee)}<small>Admin {formatRupiah(order.admin_fee)} · kurir {formatRupiah(order.courier_earning)}</small></td><td>{order.payment_proof_url ? <a className="payment-proof-link" href={order.payment_proof_url} target="_blank" rel="noreferrer">Lihat foto</a> : '—'}</td></tr>)}</tbody>
         </table></div>
       </section>
 
       <section className="panel admin-table-panel">
         <div className="section-heading"><span className="section-icon"><CircleDollarSign size={20} /></span><div><h2>Kelola pembayaran</h2><p>Perbarui status transaksi pembayaran.</p></div></div>
-        <div className="table-wrap"><table><thead><tr><th>Order</th><th>Pelanggan</th><th>Metode</th><th>Jumlah</th><th>Status</th><th>Aksi</th></tr></thead>
-          <tbody>{payments.map((payment) => <tr key={payment.id}><td>{payment.order_code}</td><td>{payment.customer_name}</td><td>{payment.method}</td><td>{formatRupiah(payment.amount)}</td><td><StatusBadge status={payment.status.toUpperCase()} kind="payment" /></td><td><select aria-label={`Status pembayaran ${payment.order_code}`} value={payment.status} disabled={savingId === `payment-${payment.id}`} onChange={(event) => updatePayment(payment, event.target.value)}><option value="pending">Menunggu</option><option value="paid">Lunas</option><option value="cancelled">Dibatalkan</option></select></td></tr>)}</tbody>
+        <div className="table-wrap"><table><thead><tr><th>Order</th><th>Pelanggan</th><th>Metode</th><th>Total / potongan</th><th>Status</th><th>Bukti</th><th>Aksi</th></tr></thead>
+          <tbody>{payments.map((payment) => <tr key={payment.id}><td>{payment.order_code}</td><td>{payment.customer_name}</td><td>{payment.method === 'transfer' ? 'Transfer Bank' : payment.method === 'e_wallet' ? 'E-Wallet' : payment.method}</td><td>{formatRupiah(payment.total_amount || payment.amount)}<small>Admin {formatRupiah(payment.admin_fee)} · kurir {formatRupiah(payment.courier_earning)}</small></td><td><StatusBadge status={payment.status.toUpperCase()} kind="payment" /></td><td>{payment.payment_proof_url ? <a className="payment-proof-link" href={payment.payment_proof_url} target="_blank" rel="noreferrer">Lihat foto</a> : '—'}</td><td><select aria-label={`Status pembayaran ${payment.order_code}`} value={payment.status} disabled={savingId === `payment-${payment.id}`} onChange={(event) => updatePayment(payment, event.target.value)}><option value="pending">Menunggu</option><option value="paid">Lunas</option><option value="cancelled">Dibatalkan</option></select></td></tr>)}</tbody>
         </table></div>
       </section>
 

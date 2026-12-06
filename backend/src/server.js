@@ -4,13 +4,19 @@ const bcrypt = require('bcryptjs');
 const cors = require('cors');
 const express = require('express');
 const jwt = require('jsonwebtoken');
+const fs = require('fs');
+const multer = require('multer');
 const path = require('path');
+const crypto = require('crypto');
 const pool = require('./db');
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
 const campus = { lat: -2.0705, lng: 106.078 };
 const campusPointWkt = 'POINT(106.078 -2.0705)';
+const paymentUploads = path.resolve(__dirname, '../uploads/payments');
+fs.mkdirSync(paymentUploads, { recursive: true });
+let lastGeocodeRequest = 0;
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const featureCollection = (rows) => ({
   type: 'FeatureCollection',
@@ -23,6 +29,69 @@ const featureCollection = (rows) => ({
 
 app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' }));
 app.use(express.json({ limit: '1mb' }));
+app.use('/uploads/payments', express.static(paymentUploads, { maxAge: '1h' }));
+
+const paymentUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, callback) => {
+    const extension = path.extname(file.originalname).toLowerCase();
+    const validImage = (extension === '.jpg' || extension === '.jpeg') && file.mimetype === 'image/jpeg'
+      || extension === '.png' && file.mimetype === 'image/png';
+    callback(validImage ? null : new Error('Bukti pembayaran harus berupa gambar JPG atau PNG.'), validImage);
+  }
+});
+
+async function validatePaymentImage(req, res, next) {
+  if (!req.file) return next();
+  try {
+    const signature = req.file.buffer.subarray(0, 8);
+    const isPng = signature.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const isJpeg = signature[0] === 0xff && signature[1] === 0xd8 && signature[2] === 0xff;
+    if (!isPng && !isJpeg) {
+      return res.status(400).json({ message: 'File bukan gambar JPG atau PNG yang valid.' });
+    }
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function migratePaymentColumns() {
+  const columns = {
+    orders: [
+      ['total_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00'],
+      ['admin_fee', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00'],
+      ['courier_earning', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00']
+    ],
+    payments: [
+      ['total_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00'],
+      ['admin_fee', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00'],
+      ['courier_earning', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00'],
+      ['payment_proof_url', 'VARCHAR(512) NULL DEFAULT NULL']
+    ]
+  };
+  for (const [table, tableColumns] of Object.entries(columns)) {
+    for (const [column, definition] of tableColumns) {
+      const [existing] = await pool.execute(
+        'SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?',
+        [table, column]
+      );
+      if (!existing.length) await pool.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`);
+    }
+  }
+  await pool.query(
+    `UPDATE payments SET total_amount = delivery_fee,
+       admin_fee = ROUND(delivery_fee * 0.10, 2),
+       courier_earning = delivery_fee - ROUND(delivery_fee * 0.10, 2)
+     WHERE total_amount = 0 AND delivery_fee > 0`
+  );
+  await pool.query(
+    `UPDATE orders o JOIN payments p ON p.order_id = o.order_id
+     SET o.total_amount = p.total_amount, o.admin_fee = p.admin_fee, o.courier_earning = p.courier_earning
+     WHERE o.total_amount = 0 AND p.total_amount > 0`
+  );
+}
 
 async function requireAuth(req, res, next) {
   const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
@@ -125,6 +194,44 @@ async function validateServicePoints(executor, pickupWkt, destinationWkt) {
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok', service: 'CampusGo API' }));
 
+app.get('/api/geocoding/search', requireAuth, asyncRoute(async (req, res) => {
+  const query = String(req.query.q || '').trim();
+  if (query.length < 3 || query.length > 120) {
+    return res.status(400).json({ message: 'Masukkan alamat atau nama tempat minimal 3 karakter.' });
+  }
+  const now = Date.now();
+  if (now - lastGeocodeRequest < 1000) {
+    return res.status(429).json({ message: 'Pencarian lokasi terlalu cepat. Coba lagi sebentar.' });
+  }
+  lastGeocodeRequest = now;
+  const params = new URLSearchParams({
+    format: 'jsonv2',
+    q: query,
+    limit: '5',
+    countrycodes: 'id',
+    bounded: '1',
+    viewbox: '105.97,-2.14,106.18,-2.00'
+  });
+  let response;
+  try {
+    response = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
+      headers: { 'User-Agent': 'CampusGo/1.0 (campus delivery location search)' },
+      signal: AbortSignal.timeout(8000)
+    });
+  } catch (error) {
+    return res.status(502).json({ message: 'Layanan pencarian alamat sedang tidak tersedia. Coba preset atau pilih titik di peta.' });
+  }
+  if (!response.ok) return res.status(502).json({ message: 'Penyedia pencarian alamat mengembalikan kesalahan.' });
+  const results = await response.json();
+  return res.json({
+    results: results.map((item) => ({
+      label: item.display_name,
+      lat: Number(item.lat),
+      lng: Number(item.lon)
+    }))
+  });
+}));
+
 app.post('/api/auth/register', asyncRoute(async (req, res) => {
   const { name, email, password, phone, role = 'customer' } = req.body;
   if (
@@ -197,6 +304,7 @@ app.get('/api/admin/orders', requireAuth, allow('admin'), asyncRoute(async (req,
       courier.full_name AS courier_name, ps.service_name,
       p.payment_id, LOWER(p.payment_status) AS payment_status,
       LOWER(p.payment_method) AS payment_method, p.delivery_fee,
+      p.total_amount, p.admin_fee, p.courier_earning, p.payment_proof_url,
       r.route_id, r.distance_km,
       COALESCE(r.duration_seconds, r.estimated_duration * 60) AS duration_seconds,
       ST_AsGeoJSON(r.route_geometry) AS route_geojson,
@@ -313,6 +421,9 @@ app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
     `SELECT o.order_id AS id, CONCAT('CG-', LPAD(o.order_id, 6, '0')) AS order_code,
       o.pickup_address, o.destination_address AS dropoff_address, o.item_description,
       LOWER(o.order_status) AS status, COALESCE(p.delivery_fee, 0) AS total_price,
+      COALESCE(p.total_amount, p.delivery_fee, 0) AS total_amount,
+      COALESCE(p.admin_fee, 0) AS admin_fee,
+      COALESCE(p.courier_earning, 0) AS courier_earning, p.payment_proof_url,
       o.created_at, o.customer_id, o.courier_id, o.partner_service_id,
       c.full_name AS customer_name, crUser.full_name AS courier_name,
       ps.service_name,
@@ -540,7 +651,7 @@ app.get('/api/orders/:id/route', requireAuth, asyncRoute(async (req, res) => {
   return res.json({ route: featureCollection(routes).features[0] });
 }));
 
-app.post('/api/orders', requireAuth, allow('customer'), asyncRoute(async (req, res) => {
+app.post('/api/orders', requireAuth, allow('customer'), paymentUpload.single('payment_proof'), validatePaymentImage, asyncRoute(async (req, res) => {
   const {
     pickup_address,
     destination_address,
@@ -565,8 +676,11 @@ app.post('/api/orders', requireAuth, allow('customer'), asyncRoute(async (req, r
     return res.status(400).json({ message: 'Tentukan titik penjemputan dan tujuan yang valid pada peta.' });
   }
   const paymentMethod = String(payment_method).toUpperCase();
-  if (!['CASH', 'TRANSFER', 'QRIS', 'E_WALLET'].includes(paymentMethod)) {
+  if (!['CASH', 'TRANSFER', 'E_WALLET'].includes(paymentMethod)) {
     return res.status(400).json({ message: 'Metode pembayaran tidak valid.' });
+  }
+  if (paymentMethod !== 'CASH' && !req.file) {
+    return res.status(400).json({ message: 'Unggah bukti pembayaran untuk Transfer Bank atau E-Wallet.' });
   }
   const selectedServiceId = partner_service_id == null || partner_service_id === ''
     ? null
@@ -579,8 +693,12 @@ app.post('/api/orders', requireAuth, allow('customer'), asyncRoute(async (req, r
   const connection = await pool.getConnection();
   let orderId;
   let deliveryFee = 5000;
+  let adminFee = 500;
+  let courierEarning = 4500;
   let distanceKm = 0;
   let durationSeconds = 180;
+  let paymentProofPath = null;
+  let paymentProofUrl = null;
   try {
     await connection.beginTransaction();
     if (selectedServiceId !== null) {
@@ -612,16 +730,25 @@ app.post('/api/orders', requireAuth, allow('customer'), asyncRoute(async (req, r
     );
     distanceKm = Number(distance.distance_meters) / 1000;
     deliveryFee = 5000 + Math.ceil(distanceKm) * 1000;
+    adminFee = Math.round(deliveryFee * 0.1 * 100) / 100;
+    courierEarning = deliveryFee - adminFee;
     durationSeconds = Math.max(60, Math.ceil((distanceKm / 15) * 3600) + 180);
+    if (req.file) {
+      const extension = req.file.mimetype === 'image/png' ? '.png' : '.jpg';
+      const filename = `${Date.now()}-${crypto.randomBytes(12).toString('hex')}${extension}`;
+      paymentProofPath = path.join(paymentUploads, filename);
+      paymentProofUrl = `/uploads/payments/${filename}`;
+      await fs.promises.writeFile(paymentProofPath, req.file.buffer, { flag: 'wx' });
+    }
     const [result] = await connection.execute(
       `INSERT INTO orders
        (customer_id, partner_service_id, pickup_address, destination_address, pickup_location,
-        destination_location, item_description, order_status)
+        destination_location, item_description, order_status, total_amount, admin_fee, courier_earning)
        VALUES (?, ?, ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
-        ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, 'PENDING')`,
+        ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, 'PENDING', ?, ?, ?)`,
       [
         req.user.id, selectedServiceId, pickup_address.trim(), dropoff_address.trim(),
-        pickupWkt, destinationWkt, item_description.trim()
+        pickupWkt, destinationWkt, item_description.trim(), deliveryFee, adminFee, courierEarning
       ]
     );
     orderId = result.insertId;
@@ -640,12 +767,24 @@ app.post('/api/orders', requireAuth, allow('customer'), asyncRoute(async (req, r
       [durationSeconds, orderId]
     );
     await connection.execute(
-      'INSERT INTO payments (order_id, payment_method, delivery_fee, payment_status) VALUES (?, ?, ?, ?)',
-      [orderId, paymentMethod, deliveryFee, 'PENDING']
+      `INSERT INTO payments
+       (order_id, payment_method, delivery_fee, total_amount, admin_fee, courier_earning, payment_proof_url, payment_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+      [
+        orderId, paymentMethod, deliveryFee, deliveryFee, adminFee, courierEarning,
+        paymentProofUrl
+      ]
     );
     await connection.commit();
   } catch (error) {
     await connection.rollback();
+    if (paymentProofPath) {
+      try {
+        await fs.promises.unlink(paymentProofPath);
+      } catch (cleanupError) {
+        console.error('Gagal membersihkan bukti pembayaran yang tidak tersimpan:', cleanupError);
+      }
+    }
     throw error;
   } finally {
     connection.release();
@@ -658,6 +797,9 @@ app.post('/api/orders', requireAuth, allow('customer'), asyncRoute(async (req, r
       courier_id: null,
       status: 'pending',
       total_price: deliveryFee,
+      total_amount: deliveryFee,
+      admin_fee: adminFee,
+      courier_earning: courierEarning,
       distance_km: distanceKm,
       duration_seconds: durationSeconds,
       pricing: {
@@ -692,6 +834,10 @@ app.get('/api/couriers/orders/nearby', requireAuth, allow('courier'), asyncRoute
       ST_Longitude(o.destination_location) AS dropoff_lng,
       ST_Distance_Sphere(o.pickup_location, c.current_location) AS distance_meters,
       COALESCE(p.delivery_fee, 0) AS delivery_fee,
+      COALESCE(p.total_amount, p.delivery_fee, 0) AS total_amount,
+      COALESCE(p.admin_fee, 0) AS admin_fee,
+      COALESCE(p.courier_earning, 0) AS courier_earning,
+      p.payment_proof_url,
       LOWER(p.payment_method) AS payment_method
      FROM orders o
      JOIN couriers c ON c.user_id = ?
@@ -1000,10 +1146,11 @@ app.get('/api/couriers/me', requireAuth, allow('courier'), asyncRoute(async (req
        (SELECT COUNT(*) FROM orders o
         WHERE o.courier_id = couriers.courier_id
           AND o.order_status IN ('COMPLETED', 'DELIVERED')) AS completed_deliveries,
-       (SELECT COALESCE(SUM(p.delivery_fee), 0)
+       (SELECT COALESCE(SUM(p.courier_earning), 0)
         FROM orders o JOIN payments p ON p.order_id = o.order_id
         WHERE o.courier_id = couriers.courier_id
-          AND o.order_status IN ('COMPLETED', 'DELIVERED')) AS total_earnings,
+          AND o.order_status IN ('COMPLETED', 'DELIVERED')
+          AND p.payment_status = 'PAID') AS total_earnings,
        (SELECT AVG(r.score) FROM ratings r WHERE r.courier_id = couriers.courier_id) AS rating
      FROM couriers WHERE user_id = ?`,
     [req.user.id]
@@ -1129,7 +1276,8 @@ app.get('/api/admin/overview', requireAuth, allow('admin'), asyncRoute(async (re
       (SELECT COUNT(*) FROM partner_services WHERE verification_status = 'pending') AS pending_partners,
       (SELECT COUNT(*) FROM orders) AS orders,
       (SELECT COUNT(*) FROM orders WHERE order_status IN ('PENDING', 'ACCEPTED', 'ASSIGNED', 'PICKED_UP')) AS active_orders,
-      (SELECT COALESCE(SUM(delivery_fee), 0) FROM payments WHERE payment_status = 'PAID') AS paid_total`
+      (SELECT COALESCE(SUM(total_amount), 0) FROM payments WHERE payment_status = 'PAID') AS paid_total,
+      (SELECT COALESCE(SUM(admin_fee), 0) FROM payments WHERE payment_status = 'PAID') AS total_admin_fees`
   );
   const [locations] = await pool.query(
     `SELECT 'profile' AS spatial_type, u.user_id AS feature_id, u.full_name AS label,
@@ -1215,6 +1363,7 @@ app.patch('/api/admin/users/:id/active', requireAuth, allow('admin'), asyncRoute
 app.get('/api/admin/payments', requireAuth, allow('admin'), asyncRoute(async (req, res) => {
   const [payments] = await pool.execute(
     `SELECT p.payment_id AS id, p.order_id, p.delivery_fee AS amount,
+      p.total_amount, p.admin_fee, p.courier_earning, p.payment_proof_url,
       LOWER(p.payment_method) AS method, LOWER(p.payment_status) AS status,
       p.paid_at, o.created_at,
       CONCAT('CG-', LPAD(o.order_id, 6, '0')) AS order_code, u.full_name AS customer_name
@@ -1285,6 +1434,13 @@ app.get(/^\/(?!api(?:\/|$)).*/, (req, res, next) => {
 });
 app.use((error, req, res, next) => {
   console.error(error);
+  if (error instanceof multer.MulterError) {
+    const status = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    return res.status(status).json({ message: status === 413 ? 'Ukuran bukti pembayaran maksimal 5 MB.' : 'File bukti pembayaran tidak valid.' });
+  }
+  if (error.message === 'Bukti pembayaran harus berupa gambar JPG atau PNG.') {
+    return res.status(400).json({ message: error.message });
+  }
   if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: 'Data sudah terdaftar.' });
   return res.status(500).json({ message: 'Terjadi kesalahan pada server.' });
 });
@@ -1294,6 +1450,11 @@ if (!process.env.JWT_SECRET) {
   process.exit(1);
 }
 
-app.listen(port, () => {
-  console.log(`CampusGo API berjalan di http://localhost:${port} (pusat kampus ${campus.lat}, ${campus.lng}).`);
-});
+migratePaymentColumns()
+  .then(() => app.listen(port, () => {
+    console.log(`CampusGo API berjalan di http://localhost:${port} (pusat kampus ${campus.lat}, ${campus.lng}).`);
+  }))
+  .catch((error) => {
+    console.error('Migrasi kolom pembayaran CampusGo gagal:', error);
+    process.exit(1);
+  });
