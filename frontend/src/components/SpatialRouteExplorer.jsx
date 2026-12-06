@@ -23,6 +23,7 @@ function coordinatesFromUser(user) {
 export default function SpatialRouteExplorer({ user, zones: suppliedZones, routes: suppliedRoutes, extraLocations = [] }) {
   const origin = useMemo(() => coordinatesFromUser(user), [user.location_lat, user.location_lng]);
   const hasSavedLocation = user.location_lat != null && user.location_lng != null;
+  const isCourier = user?.role === 'courier';
   const [radiusKm, setRadiusKm] = useState(3);
   const [nearby, setNearby] = useState([]);
   const [nearbyLoading, setNearbyLoading] = useState(true);
@@ -61,11 +62,25 @@ export default function SpatialRouteExplorer({ user, zones: suppliedZones, route
     setNearbyLoading(true);
     setNearbyError('');
     apiRequest(`/spatial/nearby?${query}`)
-      .then(({ results }) => { if (active) setNearby(results); })
+      .then(({ results }) => {
+        if (!active) return;
+        const filtered = isCourier
+          ? results.filter((item) => item.entity_type === 'partner')
+          : results;
+        const uniqueByName = [];
+        const seenNames = new Set();
+        for (const item of filtered) {
+          const key = `${item.user_id ?? ''}::${String(item.name || '').trim().toLowerCase()}`;
+          if (seenNames.has(key)) continue;
+          seenNames.add(key);
+          uniqueByName.push(item);
+        }
+        setNearby(uniqueByName);
+      })
       .catch((requestError) => { if (active) setNearbyError(requestError.message); })
       .finally(() => { if (active) setNearbyLoading(false); });
     return () => { active = false; };
-  }, [origin.lat, origin.lng, radiusKm, nearbyRequest]);
+  }, [origin.lat, origin.lng, radiusKm, nearbyRequest, isCourier]);
 
   const loadRoute = async (target) => {
     const requestId = routeRequestId.current + 1;
@@ -117,7 +132,10 @@ export default function SpatialRouteExplorer({ user, zones: suppliedZones, route
     <section className="panel spatial-explorer">
       <div className="section-heading">
         <span className="section-icon"><Route size={20} /></span>
-        <div><h2>Jelajahi lokasi & rute</h2><p>Peta dimulai dari titik tersimpan akun Anda; jarak rute dihitung oleh MySQL.</p></div>
+        <div>
+          <h2>Jelajahi lokasi & rute</h2>
+          <p>{isCourier ? 'Menghitung jarak rute menuju lokasi mitra di sekitar Anda.' : 'Peta dimulai dari titik tersimpan akun Anda; jarak rute dihitung oleh database.'}</p>
+        </div>
       </div>
       {!hasSavedLocation && <div className="notice error" role="status">Koordinat akun belum tersedia. Peta sementara memakai titik pusat kampus.</div>}
       {zonesError && <div className="notice error" role="alert">Zona kampus tidak dapat dimuat: {zonesError}</div>}
@@ -146,7 +164,10 @@ export default function SpatialRouteExplorer({ user, zones: suppliedZones, route
       />
       <div className="spatial-explorer-content">
         <div className="spatial-destination-list">
-          <div className="subsection-title"><h3><Search size={15} /> Tujuan di sekitar Anda</h3><span>{nearbyLoading ? 'Memuat…' : `${nearby.length} titik · radius ${radiusKm} km`}</span></div>
+          <div className="subsection-title">
+            <h3><Search size={15} /> {isCourier ? 'Mitra di sekitar Anda' : 'Tujuan di sekitar Anda'}</h3>
+            <span>{nearbyLoading ? 'Memuat…' : `${nearby.length} titik · radius ${radiusKm} km`}</span>
+          </div>
           {nearbyLoading
             ? <div className="empty-note spatial-loading" role="status">Mencari titik dengan jarak spasial dari database…</div>
             : nearby.length
@@ -164,19 +185,19 @@ export default function SpatialRouteExplorer({ user, zones: suppliedZones, route
                 </button>
               ))}</div>
               : !nearbyError && <div className="empty-note spatial-empty" role="status">
-                <MapPin size={20} /><strong>Belum ada tujuan dalam radius {radiusKm} km.</strong><span>Ubah radius pencarian atau pilih titik tujuan langsung di peta.</span>
+                <MapPin size={20} /><strong>Belum ada {isCourier ? 'mitra' : 'tujuan'} dalam radius {radiusKm} km.</strong><span>Ubah radius pencarian atau pilih titik tujuan langsung di peta.</span>
               </div>}
         </div>
         <div className="spatial-route-result" aria-live="polite">
           <h3><Route size={15} /> Rute yang dipilih</h3>
           {!destination && <p>Klik peta atau pilih salah satu hasil untuk melihat rute.</p>}
           {destination && <p><strong>{destination.label}</strong><br />Dari lokasi akun ke tujuan.</p>}
-          {routeLoading && <div className="zone-membership pending" role="status">Menghitung jarak dengan MySQL ST_Distance_Sphere…</div>}
+          {routeLoading && <div className="zone-membership pending" role="status">Menghitung rute dan jarak…</div>}
           {routeError && <div className="notice error" role="alert">{routeError}</div>}
           {measurement && <div className="database-distance">
-            <span>Jarak garis langsung dari database</span>
+            <span>Jarak rute dari database</span>
             <strong>{formatDistance(measurement.distance_meters)}</strong>
-            <small>Rute GeoJSON LINESTRING · SRID 4326</small>
+            <small>±{Math.max(1, Math.ceil(Number(measurement.duration_seconds || 0) / 60))} menit · Rute GeoJSON LINESTRING · SRID 4326</small>
           </div>}
         </div>
       </div>

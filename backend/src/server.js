@@ -57,7 +57,7 @@ async function validatePaymentImage(req, res, next) {
   }
 }
 
-async function migratePaymentColumns() {
+async function migrateDatabase() {
   const columns = {
     orders: [
       ['total_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00'],
@@ -80,6 +80,20 @@ async function migratePaymentColumns() {
       if (!existing.length) await pool.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`);
     }
   }
+  await pool.query(
+    `CREATE TABLE IF NOT EXISTS \`order_messages\` (
+      \`message_id\` int NOT NULL AUTO_INCREMENT,
+      \`order_id\` int NOT NULL,
+      \`sender_id\` int NOT NULL,
+      \`message_text\` text NOT NULL,
+      \`created_at\` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (\`message_id\`),
+      KEY \`idx_order_id\` (\`order_id\`),
+      KEY \`idx_sender_id\` (\`sender_id\`),
+      CONSTRAINT \`fk_msg_order\` FOREIGN KEY (\`order_id\`) REFERENCES \`orders\` (\`order_id\`) ON DELETE CASCADE,
+      CONSTRAINT \`fk_msg_sender\` FOREIGN KEY (\`sender_id\`) REFERENCES \`users\` (\`user_id\`) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
+  );
   await pool.query(
     `UPDATE payments SET total_amount = delivery_fee,
        admin_fee = ROUND(delivery_fee * 0.10, 2),
@@ -147,6 +161,31 @@ function radiusBoundsWkt(latitude, longitude, radiusKm) {
     [west, south]
   ].map(([lng, lat]) => `${lng.toFixed(8)} ${lat.toFixed(8)}`).join(', ');
   return `POLYGON((${coordinates}))`;
+}
+
+async function fetchRoadRoute(origin, destination) {
+  try {
+    const url = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=geojson`;
+    const response = await fetch(url, {
+      headers: { 'User-Agent': 'CampusGo/1.0 (campus delivery routing)' },
+      signal: AbortSignal.timeout(6000)
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const route = data.routes?.[0];
+    if (!route?.geometry?.coordinates || route.geometry.coordinates.length < 2) return null;
+    const wktCoords = route.geometry.coordinates
+      .map(([lng, lat]) => `${Number(lng)} ${Number(lat)}`)
+      .join(', ');
+    return {
+      wkt: `LINESTRING(${wktCoords})`,
+      geometry: route.geometry,
+      distanceMeters: Number(route.distance),
+      durationSeconds: Math.max(60, Math.ceil(Number(route.duration)))
+    };
+  } catch (error) {
+    return null;
+  }
 }
 
 async function validateServicePoints(executor, pickupWkt, destinationWkt) {
@@ -484,14 +523,16 @@ app.get('/api/spatial/nearby', requireAuth, asyncRoute(async (req, res) => {
   }
   const searchBounds = radiusBoundsWkt(latitude, longitude, radiusKm);
   const targetWkt = `POINT(${longitude} ${latitude})`;
+  const isCourierRole = req.user.role === 'courier';
+
   const [results] = await pool.execute(
     `WITH target AS (
        SELECT ST_GeomFromText(?, 4326, 'axis-order=long-lat') AS location
      )
-     SELECT nearby.entity_type, nearby.id, nearby.name, nearby.availability, nearby.vehicle_type,
+     SELECT nearby.entity_type, nearby.id, nearby.user_id, nearby.name, nearby.availability, nearby.vehicle_type,
        nearby.location_lat, nearby.location_lng, nearby.distance_meters
      FROM (
-       SELECT 'courier' AS entity_type, c.courier_id AS id, u.full_name AS name,
+       SELECT 'courier' AS entity_type, c.courier_id AS id, u.user_id, u.full_name AS name,
          LOWER(c.availability_status) AS availability, c.vehicle_type,
          ST_Latitude(c.current_location) AS location_lat,
          ST_Longitude(c.current_location) AS location_lng,
@@ -499,12 +540,14 @@ app.get('/api/spatial/nearby', requireAuth, asyncRoute(async (req, res) => {
        FROM couriers c
        JOIN users u ON u.user_id = c.user_id AND u.is_active = 1
        CROSS JOIN target
-       WHERE MBRContains(
-         ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
-         c.current_location
-       )
+       WHERE ? = 0
+         AND u.user_id <> ?
+         AND MBRContains(
+           ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
+           c.current_location
+         )
        UNION ALL
-       SELECT 'partner' AS entity_type, ps.id, u.full_name AS name,
+       SELECT 'partner' AS entity_type, ps.id, u.user_id, COALESCE(NULLIF(ps.service_name, ''), u.full_name) AS name,
          ps.verification_status AS availability,
          NULL AS vehicle_type,
          ST_Latitude(ps.service_location) AS location_lat,
@@ -514,6 +557,7 @@ app.get('/api/spatial/nearby', requireAuth, asyncRoute(async (req, res) => {
        JOIN users u ON u.user_id = ps.user_id AND u.is_active = 1
        CROSS JOIN target
        WHERE ps.verification_status = 'approved'
+         AND u.user_id <> ?
          AND MBRContains(
            ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
            ps.service_location
@@ -521,12 +565,33 @@ app.get('/api/spatial/nearby', requireAuth, asyncRoute(async (req, res) => {
      ) AS nearby
      WHERE nearby.distance_meters <= ?
      ORDER BY nearby.distance_meters ASC, nearby.name ASC`,
-    [targetWkt, searchBounds, searchBounds, radiusKm * 1000]
+    [
+      targetWkt,
+      isCourierRole ? 1 : 0,
+      req.user.id,
+      searchBounds,
+      req.user.id,
+      searchBounds,
+      radiusKm * 1000
+    ]
   );
+
+  // Hilangkan duplikasi jika satu akun terdaftar sebagai kurir sekaligus mitra
+  const deduplicated = [];
+  const seenUsers = new Set();
+  for (const item of results) {
+    if (seenUsers.has(item.user_id)) continue;
+    seenUsers.add(item.user_id);
+    deduplicated.push({
+      ...item,
+      distance_meters: Number(item.distance_meters)
+    });
+  }
+
   return res.json({
     origin: { lat: latitude, lng: longitude },
     radius_km: radiusKm,
-    results: results.map((item) => ({ ...item, distance_meters: Number(item.distance_meters) }))
+    results: deduplicated
   });
 }));
 
@@ -542,9 +607,13 @@ app.get('/api/spatial/distance', requireAuth, asyncRoute(async (req, res) => {
   }
   const origin = { lat: Number(from_lat), lng: Number(from_lng) };
   const destination = { lat: Number(to_lat), lng: Number(to_lng) };
+  const road = await fetchRoadRoute(origin, destination);
+
   const originWkt = `POINT(${origin.lng} ${origin.lat})`;
   const destinationWkt = `POINT(${destination.lng} ${destination.lat})`;
-  const routeWkt = `LINESTRING(${origin.lng} ${origin.lat}, ${destination.lng} ${destination.lat})`;
+  const fallbackWkt = `LINESTRING(${origin.lng} ${origin.lat}, ${destination.lng} ${destination.lat})`;
+  const routeWkt = road ? road.wkt : fallbackWkt;
+
   const [[measurement]] = await pool.execute(
     `SELECT ST_Distance_Sphere(
        ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
@@ -553,9 +622,12 @@ app.get('/api/spatial/distance', requireAuth, asyncRoute(async (req, res) => {
      ST_AsGeoJSON(ST_GeomFromText(?, 4326, 'axis-order=long-lat')) AS geojson`,
     [originWkt, destinationWkt, routeWkt]
   );
-  const distanceMeters = Number(measurement.distance_meters);
+
+  const distanceMeters = road ? road.distanceMeters : Number(measurement.distance_meters);
   const distanceKm = distanceMeters / 1000;
-  const durationSeconds = Math.max(60, Math.ceil((distanceKm / 15) * 3600) + 180);
+  const durationSeconds = road
+    ? road.durationSeconds + 120
+    : Math.max(60, Math.ceil((distanceKm / 15) * 3600) + 180);
   const pricing = {
     base_fee: 5000,
     per_km_fee: 1000,
@@ -572,7 +644,7 @@ app.get('/api/spatial/distance', requireAuth, asyncRoute(async (req, res) => {
     route: {
       type: 'Feature',
       geometry: typeof measurement.geojson === 'string' ? JSON.parse(measurement.geojson) : measurement.geojson,
-      properties: { distance_meters: distanceMeters, distance_km: distanceKm }
+      properties: { distance_meters: distanceMeters, distance_km: distanceKm, routing_source: road ? 'OSRM' : 'STRAIGHT_LINE' }
     }
   });
 }));
@@ -721,6 +793,10 @@ app.post('/api/orders', requireAuth, allow('customer'), paymentUpload.single('pa
       await connection.rollback();
       return res.status(400).json({ message: `${outside} berada di luar zona layanan kampus.` });
     }
+    const road = await fetchRoadRoute(
+      { lat: Number(pickup_lat), lng: Number(pickup_lng) },
+      { lat: Number(dropoff_lat), lng: Number(dropoff_lng) }
+    );
     const [[distance]] = await connection.execute(
       `SELECT ST_Distance_Sphere(
          ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
@@ -728,11 +804,17 @@ app.post('/api/orders', requireAuth, allow('customer'), paymentUpload.single('pa
        ) AS distance_meters`,
       [pickupWkt, destinationWkt]
     );
-    distanceKm = Number(distance.distance_meters) / 1000;
+    const finalMeters = road ? road.distanceMeters : Number(distance.distance_meters);
+    distanceKm = finalMeters / 1000;
     deliveryFee = 5000 + Math.ceil(distanceKm) * 1000;
     adminFee = Math.round(deliveryFee * 0.1 * 100) / 100;
     courierEarning = deliveryFee - adminFee;
-    durationSeconds = Math.max(60, Math.ceil((distanceKm / 15) * 3600) + 180);
+    durationSeconds = road
+      ? road.durationSeconds + 120
+      : Math.max(60, Math.ceil((distanceKm / 15) * 3600) + 180);
+    const routeLineWkt = road
+      ? road.wkt
+      : `LINESTRING(${Number(pickup_lng)} ${Number(pickup_lat)}, ${Number(dropoff_lng)} ${Number(dropoff_lat)})`;
     if (req.file) {
       const extension = req.file.mimetype === 'image/png' ? '.png' : '.jpg';
       const filename = `${Date.now()}-${crypto.randomBytes(12).toString('hex')}${extension}`;
@@ -757,7 +839,7 @@ app.post('/api/orders', requireAuth, allow('customer'), paymentUpload.single('pa
        VALUES (?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, ?)`,
       [
         orderId,
-        `LINESTRING(${Number(pickup_lng)} ${Number(pickup_lat)}, ${Number(dropoff_lng)} ${Number(dropoff_lat)})`,
+        routeLineWkt,
         distanceKm,
         Math.ceil(durationSeconds / 60)
       ]
@@ -1277,7 +1359,9 @@ app.get('/api/admin/overview', requireAuth, allow('admin'), asyncRoute(async (re
       (SELECT COUNT(*) FROM orders) AS orders,
       (SELECT COUNT(*) FROM orders WHERE order_status IN ('PENDING', 'ACCEPTED', 'ASSIGNED', 'PICKED_UP')) AS active_orders,
       (SELECT COALESCE(SUM(total_amount), 0) FROM payments WHERE payment_status = 'PAID') AS paid_total,
-      (SELECT COALESCE(SUM(admin_fee), 0) FROM payments WHERE payment_status = 'PAID') AS total_admin_fees`
+      (SELECT COALESCE(SUM(admin_fee), 0) FROM payments WHERE payment_status = 'PAID') AS total_admin_fees,
+      (SELECT COALESCE(SUM(courier_earning), 0) FROM payments WHERE payment_status = 'PAID') AS total_courier_earnings,
+      (SELECT COALESCE(SUM(total_amount), 0) FROM payments WHERE payment_status = 'PENDING') AS pending_payment_total`
   );
   const [locations] = await pool.query(
     `SELECT 'profile' AS spatial_type, u.user_id AS feature_id, u.full_name AS label,
@@ -1547,11 +1631,11 @@ if (!process.env.JWT_SECRET) {
   process.exit(1);
 }
 
-migratePaymentColumns()
+migrateDatabase()
   .then(() => app.listen(port, () => {
     console.log(`CampusGo API berjalan di http://localhost:${port} (pusat kampus ${campus.lat},${campus.lng}).`);
   }))
   .catch((error) => {
-    console.error('Migrasi kolom pembayaran CampusGo gagal:', error);
+    console.error('Migrasi database CampusGo gagal:', error);
     process.exit(1);
   });
