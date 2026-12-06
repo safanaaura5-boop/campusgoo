@@ -324,20 +324,6 @@ export default function CustomerPage() {
           </label>
           {!loadingServices && services.length === 0 && <div className="notice error">Belum ada layanan mitra yang disetujui Admin, sehingga pesanan belum dapat dibuat.</div>}
           <div className="preset-grid">
-            <label className="field-label">Preset titik jemput
-              <select value={pickupPreset} onChange={(event) => selectPreset('pickup', event.target.value)}>
-                <option value="">Pilih lokasi kampus…</option>
-                {CAMPUS_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
-              </select>
-            </label>
-            <label className="field-label">Preset titik tujuan
-              <select value={destinationPreset} onChange={(event) => selectPreset('destination', event.target.value)}>
-                <option value="">Pilih lokasi kampus…</option>
-                {CAMPUS_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
-              </select>
-            </label>
-          </div>
-          <div className="preset-grid">
             <div className="location-search-field">
               <label className="field-label" htmlFor="pickup-address">Alamat / nama lokasi jemput</label>
               <div className="location-search-input">
