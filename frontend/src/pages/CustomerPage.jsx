@@ -8,16 +8,24 @@ import { CAMPUS_CENTER, CAMPUS_PRESETS } from '../data/campus.js';
 import { formatRupiah } from '../utils/formatters.js';
 
 const initialPoint = { lat: CAMPUS_CENTER.lat, lng: CAMPUS_CENTER.lng };
-const formatDuration = (seconds) => {
-  const minutes = Math.ceil(Number(seconds || 0) / 60);
-  return minutes < 60 ? `${minutes} menit` : `${Math.floor(minutes / 60)} jam ${minutes % 60} menit`;
-};
+
+function formatDuration(seconds) {
+  const totalMinutes = Math.ceil(Number(seconds || 0) / 60);
+  if (totalMinutes < 60) {
+    return `${totalMinutes} menit`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes - hours * 60;
+  return `${hours} jam ${remMinutes} menit`;
+}
 
 export default function CustomerPage() {
   const { user } = useAuth();
-  const savedLocation = user.location_lat == null || user.location_lng == null
-    ? initialPoint
-    : { lat: Number(user.location_lat), lng: Number(user.location_lng) };
+  const hasSavedLocation = user.location_lat !== null && user.location_lat !== undefined && user.location_lng !== null && user.location_lng !== undefined;
+  const savedLocation = hasSavedLocation
+    ? { lat: Number(user.location_lat), lng: Number(user.location_lng) }
+    : initialPoint;
+
   const [pickup, setPickup] = useState(savedLocation);
   const [destination, setDestination] = useState({ lat: savedLocation.lat + 0.0012, lng: savedLocation.lng + 0.001 });
   const [pickupAddress, setPickupAddress] = useState('Lokasi saya, area Kampus UBB');
@@ -52,7 +60,7 @@ export default function CustomerPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const proofPreview = useMemo(() => paymentProof ? URL.createObjectURL(paymentProof) : '', [paymentProof]);
+  const proofPreview = useMemo(() => (paymentProof ? URL.createObjectURL(paymentProof) : ''), [paymentProof]);
 
   useEffect(() => () => {
     if (proofPreview) URL.revokeObjectURL(proofPreview);
@@ -323,7 +331,24 @@ export default function CustomerPage() {
             </select>
           </label>
           {!loadingServices && services.length === 0 && <div className="notice error">Belum ada layanan mitra yang disetujui Admin, sehingga pesanan belum dapat dibuat.</div>}
-
+          <div className="preset-grid">
+            <label className="field-label">Preset titik jemput
+              <select value={pickupPreset} onChange={(event) => selectPreset('pickup', event.target.value)}>
+                <option value="">Pilih lokasi kampus...</option>
+                {CAMPUS_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>{preset.label || preset.name || preset.address}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field-label">Preset titik tujuan
+              <select value={destinationPreset} onChange={(event) => selectPreset('destination', event.target.value)}>
+                <option value="">Pilih lokasi kampus...</option>
+                {CAMPUS_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>{preset.label || preset.name || preset.address}</option>
+                ))}
+              </select>
+            </label>
+          </div>
           <div className="preset-grid">
             <div className="location-search-field">
               <label className="field-label" htmlFor="pickup-address">Alamat / nama lokasi jemput</label>
