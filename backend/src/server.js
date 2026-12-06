@@ -1424,6 +1424,103 @@ app.post('/api/ratings', requireAuth, allow('customer'), asyncRoute(async (req, 
   return res.status(201).json({ message: 'Terima kasih atas ulasan Anda.' });
 }));
 
+app.get('/api/orders/:id/messages', requireAuth, asyncRoute(async (req, res) => {
+  const orderId = Number(req.params.id);
+  if (!Number.isInteger(orderId) || orderId < 1) {
+    return res.status(400).json({ message: 'ID pesanan tidak valid.' });
+  }
+
+  let scope = '';
+  const params = [orderId];
+  if (req.user.role === 'customer') {
+    scope = 'AND o.customer_id = ?';
+    params.push(req.user.id);
+  } else if (req.user.role === 'courier') {
+    scope = 'AND o.courier_id = (SELECT courier_id FROM couriers WHERE user_id = ?)';
+    params.push(req.user.id);
+  }
+
+  const [orders] = await pool.execute(
+    `SELECT o.order_id, CONCAT('CG-', LPAD(o.order_id, 6, '0')) AS order_code,
+      LOWER(o.order_status) AS order_status,
+      c.full_name AS customer_name,
+      crUser.full_name AS courier_name
+     FROM orders o
+     JOIN users c ON c.user_id = o.customer_id
+     LEFT JOIN couriers cr ON cr.courier_id = o.courier_id
+     LEFT JOIN users crUser ON crUser.user_id = cr.user_id
+     WHERE o.order_id = ? ${scope}`,
+    params
+  );
+
+  if (!orders[0]) {
+    return res.status(404).json({ message: 'Pesanan tidak ditemukan atau Anda tidak memiliki akses ke obrolan ini.' });
+  }
+
+  const [messages] = await pool.execute(
+    `SELECT m.message_id AS id, m.order_id, m.sender_id, m.message_text, m.created_at,
+      u.full_name AS sender_name, LOWER(u.role) AS sender_role
+     FROM order_messages m
+     JOIN users u ON u.user_id = m.sender_id
+     WHERE m.order_id = ?
+     ORDER BY m.created_at ASC, m.message_id ASC`,
+    [orderId]
+  );
+
+  return res.json({
+    order: orders[0],
+    messages
+  });
+}));
+
+app.post('/api/orders/:id/messages', requireAuth, asyncRoute(async (req, res) => {
+  const orderId = Number(req.params.id);
+  const messageText = String(req.body.message_text || req.body.message || '').trim();
+  if (!Number.isInteger(orderId) || orderId < 1) {
+    return res.status(400).json({ message: 'ID pesanan tidak valid.' });
+  }
+  if (!messageText || messageText.length > 1000) {
+    return res.status(400).json({ message: 'Pesan wajib diisi (maksimal 1000 karakter).' });
+  }
+
+  let scope = '';
+  const params = [orderId];
+  if (req.user.role === 'customer') {
+    scope = 'AND o.customer_id = ?';
+    params.push(req.user.id);
+  } else if (req.user.role === 'courier') {
+    scope = 'AND o.courier_id = (SELECT courier_id FROM couriers WHERE user_id = ?)';
+    params.push(req.user.id);
+  }
+
+  const [orders] = await pool.execute(
+    `SELECT o.order_id, o.order_status FROM orders o WHERE o.order_id = ? ${scope}`,
+    params
+  );
+  if (!orders[0]) {
+    return res.status(404).json({ message: 'Pesanan tidak ditemukan atau Anda tidak memiliki akses ke obrolan ini.' });
+  }
+  if (String(orders[0].order_status).toUpperCase() === 'CANCELLED') {
+    return res.status(409).json({ message: 'Tidak dapat mengirim pesan pada pesanan yang sudah dibatalkan.' });
+  }
+
+  const [result] = await pool.execute(
+    'INSERT INTO order_messages (order_id, sender_id, message_text) VALUES (?, ?, ?)',
+    [orderId, req.user.id, messageText]
+  );
+
+  const [rows] = await pool.execute(
+    `SELECT m.message_id AS id, m.order_id, m.sender_id, m.message_text, m.created_at,
+      u.full_name AS sender_name, LOWER(u.role) AS sender_role
+     FROM order_messages m
+     JOIN users u ON u.user_id = m.sender_id
+     WHERE m.message_id = ?`,
+    [result.insertId]
+  );
+
+  return res.status(201).json({ message: rows[0] });
+}));
+
 const frontendDist = path.resolve(__dirname, '../../frontend/dist');
 app.use('/api', (req, res) => res.status(404).json({ message: 'Endpoint tidak ditemukan.' }));
 app.use(express.static(frontendDist));
@@ -1452,7 +1549,7 @@ if (!process.env.JWT_SECRET) {
 
 migratePaymentColumns()
   .then(() => app.listen(port, () => {
-    console.log(`CampusGo API berjalan di http://localhost:${port} (pusat kampus ${campus.lat}, ${campus.lng}).`);
+    console.log(`CampusGo API berjalan di http://localhost:${port} (pusat kampus ${campus.lat},${campus.lng}).`);
   }))
   .catch((error) => {
     console.error('Migrasi kolom pembayaran CampusGo gagal:', error);
