@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Copy, LocateFixed, MapPin, PackagePlus, Route, Search } from 'lucide-react';
+import { ArrowDown, ArrowUp, Copy, LocateFixed, MapPin, PackagePlus, Route } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { apiRequest } from '../api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
@@ -10,18 +10,24 @@ import { formatRupiah } from '../utils/formatters.js';
 const initialPoint = { lat: CAMPUS_CENTER.lat, lng: CAMPUS_CENTER.lng };
 
 function formatDuration(seconds) {
-  const totalMinutes = Math.ceil(Number(seconds || 0) / 60);
+  const totalMinutes = Math.ceil(Number(seconds ?? 0) / 60);
   if (totalMinutes < 60) {
-    return `${totalMinutes} menit`;
+    return totalMinutes + ' menit';
   }
   const hours = Math.floor(totalMinutes / 60);
   const remMinutes = totalMinutes - hours * 60;
-  return `${hours} jam ${remMinutes} menit`;
+  return hours + ' jam ' + remMinutes + ' menit';
+}
+
+function getPresetLabel(preset) {
+  if (preset.label) return preset.label;
+  if (preset.name) return preset.name;
+  return preset.address;
 }
 
 export default function CustomerPage() {
   const { user } = useAuth();
-  const hasSavedLocation = user.location_lat !== null && user.location_lat !== undefined && user.location_lng !== null && user.location_lng !== undefined;
+  const hasSavedLocation = user.location_lat != null && user.location_lng != null;
   const savedLocation = hasSavedLocation
     ? { lat: Number(user.location_lat), lng: Number(user.location_lng) }
     : initialPoint;
@@ -37,11 +43,6 @@ export default function CustomerPage() {
   const [services, setServices] = useState([]);
   const [serviceId, setServiceId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('CASH');
-  const [pickupResolved, setPickupResolved] = useState(true);
-  const [destinationResolved, setDestinationResolved] = useState(true);
-  const [pickupResults, setPickupResults] = useState([]);
-  const [destinationResults, setDestinationResults] = useState([]);
-  const [searchingLocation, setSearchingLocation] = useState('');
   const [paymentProof, setPaymentProof] = useState(null);
   const [copyMessage, setCopyMessage] = useState('');
   const proofInputRef = useRef(null);
@@ -90,7 +91,7 @@ export default function CustomerPage() {
     });
     setMeasuring(true);
     setMeasurement(null);
-    apiRequest(`/spatial/distance?${query}`)
+    apiRequest('/spatial/distance?' + query.toString())
       .then((result) => { if (active) setMeasurement(result); })
       .catch((requestError) => { if (active) setError(requestError.message); })
       .finally(() => { if (active) setMeasuring(false); });
@@ -126,13 +127,13 @@ export default function CustomerPage() {
     });
     setNearbyLoading(true);
     setNearbyError('');
-    apiRequest(`/spatial/nearby?${query}`)
+    apiRequest('/spatial/nearby?' + query.toString())
       .then(({ results }) => {
         if (active) {
           setNearbyCouriers(results
             .filter((item) => item.entity_type === 'courier' && item.availability === 'available')
             .map((item) => ({
-              courier_id: `nearby-${item.id}`,
+              courier_id: 'nearby-' + item.id,
               full_name: item.name,
               vehicle_type: item.vehicle_type,
               marker_type: 'courier',
@@ -153,16 +154,12 @@ export default function CustomerPage() {
   const updateMapPoint = (point) => {
     if (pointMode === 'pickup') {
       setPickup(point);
-      setPickupAddress(`Titik peta ${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`);
+      setPickupAddress('Titik peta ' + point.lat.toFixed(5) + ', ' + point.lng.toFixed(5));
       setPickupPreset('');
-      setPickupResolved(true);
-      setPickupResults([]);
     } else {
       setDestination(point);
-      setDestinationAddress(`Titik peta ${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`);
+      setDestinationAddress('Titik peta ' + point.lat.toFixed(5) + ', ' + point.lng.toFixed(5));
       setDestinationPreset('');
-      setDestinationResolved(true);
-      setDestinationResults([]);
     }
     setError('');
   };
@@ -174,49 +171,12 @@ export default function CustomerPage() {
       setPickup(preset.location);
       setPickupAddress(preset.address);
       setPickupPreset(preset.id);
-      setPickupResolved(true);
-      setPickupResults([]);
     } else {
       setDestination(preset.location);
       setDestinationAddress(preset.address);
       setDestinationPreset(preset.id);
-      setDestinationResolved(true);
-      setDestinationResults([]);
     }
     setError('');
-  };
-
-  const searchAddress = async (field) => {
-    const address = field === 'pickup' ? pickupAddress : destinationAddress;
-    setSearchingLocation(field);
-    setError('');
-    try {
-      const { results } = await apiRequest(`/geocoding/search?q=${encodeURIComponent(address)}`);
-      if (field === 'pickup') setPickupResults(results);
-      else setDestinationResults(results);
-      if (!results.length) setError(`Alamat ${field === 'pickup' ? 'jemput' : 'tujuan'} tidak ditemukan. Coba preset atau titik di peta.`);
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setSearchingLocation('');
-    }
-  };
-
-  const chooseAddress = (field, result) => {
-    const point = { lat: result.lat, lng: result.lng };
-    if (field === 'pickup') {
-      setPickup(point);
-      setPickupAddress(result.label.slice(0, 255));
-      setPickupResolved(true);
-      setPickupPreset('');
-      setPickupResults([]);
-    } else {
-      setDestination(point);
-      setDestinationAddress(result.label.slice(0, 255));
-      setDestinationResolved(true);
-      setDestinationPreset('');
-      setDestinationResults([]);
-    }
   };
 
   const useGps = () => {
@@ -230,13 +190,11 @@ export default function CustomerPage() {
       ({ coords }) => {
         const point = { lat: coords.latitude, lng: coords.longitude };
         updateMapPoint(point);
-        const address = `Lokasi GPS (${point.lat.toFixed(5)}, ${point.lng.toFixed(5)})`;
+        const address = 'Lokasi GPS (' + point.lat.toFixed(5) + ', ' + point.lng.toFixed(5) + ')';
         if (pointMode === 'pickup') {
           setPickupAddress(address);
-          setPickupResolved(true);
         } else {
           setDestinationAddress(address);
-          setDestinationResolved(true);
         }
         setLocating(false);
       },
@@ -244,7 +202,7 @@ export default function CustomerPage() {
         setLocating(false);
         setError(geoError.code === geoError.PERMISSION_DENIED
           ? 'Izin lokasi ditolak. Pilih preset atau titik secara manual di peta.'
-          : `Lokasi GPS tidak dapat dibaca: ${geoError.message}`);
+          : 'Lokasi GPS tidak dapat dibaca: ' + geoError.message);
       },
       { enableHighAccuracy: true, timeout: 10000 }
     );
@@ -267,15 +225,11 @@ export default function CustomerPage() {
       return;
     }
     setError('');
-    setPaymentProof(file || null);
+    setPaymentProof(file ?? null);
   };
 
   const submit = async (event) => {
     event.preventDefault();
-    if (!pickupResolved || !destinationResolved) {
-      setError('Cari dan pilih hasil alamat agar koordinat lokasi sesuai, atau pilih preset/klik peta.');
-      return;
-    }
     if (paymentMethod !== 'CASH' && !paymentProof) {
       setError('Unggah bukti pembayaran untuk Transfer Bank atau E-Wallet.');
       return;
@@ -299,7 +253,7 @@ export default function CustomerPage() {
         method: 'POST',
         body
       });
-      setMessage(`Pesanan ${order.order_code} dibuat. Status awal: Menunggu kurir.`);
+      setMessage('Pesanan ' + order.order_code + ' dibuat. Status awal: Menunggu kurir.');
       setItemDescription('');
       setPaymentProof(null);
       if (proofInputRef.current) proofInputRef.current.value = '';
@@ -309,6 +263,17 @@ export default function CustomerPage() {
       setSubmitting(false);
     }
   };
+
+  const isSubmitDisabled = [
+    submitting,
+    measuring,
+    !measurement,
+    zoneLoading,
+    !zoneValidation?.valid,
+    !serviceId,
+    !services.length,
+    paymentMethod !== 'CASH' && !paymentProof
+  ].some(Boolean);
 
   return (
     <div className="page-stack">
@@ -336,7 +301,7 @@ export default function CustomerPage() {
               <select value={pickupPreset} onChange={(event) => selectPreset('pickup', event.target.value)}>
                 <option value="">Pilih lokasi kampus...</option>
                 {CAMPUS_PRESETS.map((preset) => (
-                  <option key={preset.id} value={preset.id}>{preset.label || preset.name || preset.address}</option>
+                  <option key={preset.id} value={preset.id}>{getPresetLabel(preset)}</option>
                 ))}
               </select>
             </label>
@@ -344,36 +309,16 @@ export default function CustomerPage() {
               <select value={destinationPreset} onChange={(event) => selectPreset('destination', event.target.value)}>
                 <option value="">Pilih lokasi kampus...</option>
                 {CAMPUS_PRESETS.map((preset) => (
-                  <option key={preset.id} value={preset.id}>{preset.label || preset.name || preset.address}</option>
+                  <option key={preset.id} value={preset.id}>{getPresetLabel(preset)}</option>
                 ))}
               </select>
             </label>
           </div>
-          <div className="preset-grid">
-            <div className="location-search-field">
-              <label className="field-label" htmlFor="pickup-address">Alamat / nama lokasi jemput</label>
-              <div className="location-search-input">
-                <input id="pickup-address" value={pickupAddress} onChange={(event) => { setPickupAddress(event.target.value); setPickupResolved(false); setPickupResults([]); }} maxLength={255} required placeholder="Ketik alamat atau nama tempat" />
-                <button type="button" className="button-secondary compact" onClick={() => searchAddress('pickup')} disabled={searchingLocation === 'pickup' || pickupAddress.trim().length < 3}><Search size={14} />{searchingLocation === 'pickup' ? 'Mencari…' : 'Cari'}</button>
-              </div>
-              {!pickupResolved && <small className="location-resolution-hint">Pilih hasil pencarian supaya titik jemput di peta ikut diperbarui.</small>}
-              {pickupResults.length > 0 && <div className="location-search-results">{pickupResults.map((result, index) => <button key={`${result.lat}-${result.lng}-${index}`} type="button" onClick={() => chooseAddress('pickup', result)}>{result.label}</button>)}</div>}
-            </div>
-            <div className="location-search-field">
-              <label className="field-label" htmlFor="destination-address">Alamat / nama lokasi tujuan</label>
-              <div className="location-search-input">
-                <input id="destination-address" value={destinationAddress} onChange={(event) => { setDestinationAddress(event.target.value); setDestinationResolved(false); setDestinationResults([]); }} maxLength={255} required placeholder="Ketik alamat atau nama tempat" />
-                <button type="button" className="button-secondary compact" onClick={() => searchAddress('destination')} disabled={searchingLocation === 'destination' || destinationAddress.trim().length < 3}><Search size={14} />{searchingLocation === 'destination' ? 'Mencari…' : 'Cari'}</button>
-              </div>
-              {!destinationResolved && <small className="location-resolution-hint">Pilih hasil pencarian supaya titik tujuan di peta ikut diperbarui.</small>}
-              {destinationResults.length > 0 && <div className="location-search-results">{destinationResults.map((result, index) => <button key={`${result.lat}-${result.lng}-${index}`} type="button" onClick={() => chooseAddress('destination', result)}>{result.label}</button>)}</div>}
-            </div>
-          </div>
           <div className="map-pick-controls">
             <span>Pilih titik pada peta</span>
             <div>
-              <button type="button" className={`map-pick-button ${pointMode === 'pickup' ? 'active' : ''}`} onClick={() => setPointMode('pickup')}><ArrowUp size={13} /> Jemput</button>
-              <button type="button" className={`map-pick-button ${pointMode === 'destination' ? 'active' : ''}`} onClick={() => setPointMode('destination')}><ArrowDown size={13} /> Tujuan</button>
+              <button type="button" className={pointMode === 'pickup' ? 'map-pick-button active' : 'map-pick-button'} onClick={() => setPointMode('pickup')}><ArrowUp size={13} /> Jemput</button>
+              <button type="button" className={pointMode === 'destination' ? 'map-pick-button active' : 'map-pick-button'} onClick={() => setPointMode('destination')}><ArrowDown size={13} /> Tujuan</button>
               <button type="button" className="map-pick-button" onClick={useGps} disabled={locating}><LocateFixed size={13} />{locating ? 'Mencari GPS…' : 'Gunakan GPS'}</button>
             </div>
           </div>
@@ -384,7 +329,7 @@ export default function CustomerPage() {
             </div>
           </div>
           {nearbyError && <div className="notice error" role="alert">Kurir sekitar tidak dapat dimuat: {nearbyError}</div>}
-          {!nearbyError && <div className="radius-search-hint" role="status">{nearbyLoading ? 'Mencari kurir tersedia…' : `${nearbyCouriers.length} kurir tersedia dalam radius ${radiusKm} km.`} Lingkaran biru pada peta menunjukkan radius pencarian.</div>}
+          {!nearbyError && <div className="radius-search-hint" role="status">{nearbyLoading ? 'Mencari kurir tersedia…' : nearbyCouriers.length + ' kurir tersedia dalam radius ' + radiusKm + ' km.'} Lingkaran biru pada peta menunjukkan radius pencarian.</div>}
           <MapViewer
             center={pickup}
             pickup={pickup}
@@ -401,11 +346,11 @@ export default function CustomerPage() {
           {zoneLoading && <div className="zone-membership pending" role="status">Memeriksa titik jemput dan tujuan terhadap zona kampus…</div>}
           {zoneError && <div className="notice error" role="alert">Validasi zona gagal: {zoneError}</div>}
           {zoneValidation && <div className="order-zone-status">
-            <div className={`zone-membership ${zoneValidation.pickup.inside ? 'inside' : 'outside'}`} role="status">
-              Titik jemput: {zoneValidation.pickup.inside ? `di dalam ${zoneValidation.pickup.zones.join(', ')}` : 'di luar zona layanan'} · {zoneValidation.pickup.predicate}.
+            <div className={zoneValidation.pickup.inside ? 'zone-membership inside' : 'zone-membership outside'} role="status">
+              Titik jemput: {zoneValidation.pickup.inside ? 'di dalam ' + zoneValidation.pickup.zones.join(', ') : 'di luar zona layanan'} · {zoneValidation.pickup.predicate}.
             </div>
-            <div className={`zone-membership ${zoneValidation.destination.inside ? 'inside' : 'outside'}`} role="status">
-              Titik tujuan: {zoneValidation.destination.inside ? `di dalam ${zoneValidation.destination.zones.join(', ')}` : 'di luar zona layanan'} · {zoneValidation.destination.predicate}.
+            <div className={zoneValidation.destination.inside ? 'zone-membership inside' : 'zone-membership outside'} role="status">
+              Titik tujuan: {zoneValidation.destination.inside ? 'di dalam ' + zoneValidation.destination.zones.join(', ') : 'di luar zona layanan'} · {zoneValidation.destination.predicate}.
             </div>
           </div>}
           <div className="preset-grid payment-fields">
@@ -417,15 +362,15 @@ export default function CustomerPage() {
               </select>
             </label>
             <div className="estimated-cost" aria-live="polite">
-              <span>{measuring ? 'Menghitung jarak spasial…' : measurement ? `${measurement.distance_km.toFixed(2)} km · ±${formatDuration(measurement.duration_seconds)}` : 'Jarak belum tersedia'}</span>
+              <span>{measuring ? 'Menghitung jarak spasial…' : measurement ? measurement.distance_km.toFixed(2) + ' km · ±' + formatDuration(measurement.duration_seconds) : 'Jarak belum tersedia'}</span>
               <strong>{measurement ? formatRupiah(measurement.delivery_fee) : '—'}</strong>
             </div>
           </div>
-          {measurement && <div className="coordinate-summary"><span><MapPin size={14} />Jarak database: {(measurement.distance_meters < 1000 ? `${measurement.distance_meters.toFixed(0)} m` : `${measurement.distance_km.toFixed(2)} km`)}</span></div>}
+          {measurement && <div className="coordinate-summary"><span><MapPin size={14} />Jarak database: {measurement.distance_meters < 1000 ? measurement.distance_meters.toFixed(0) + ' m' : measurement.distance_km.toFixed(2) + ' km'}</span></div>}
           {measurement?.pricing && <div className="pricing-breakdown">
             <span>Rincian ongkos</span>
             <small>Tarif dasar {formatRupiah(measurement.pricing.base_fee)} + {formatRupiah(measurement.pricing.per_km_fee)} × {measurement.pricing.billable_km} km (pembulatan ke atas)</small>
-            <small>Biaya admin CampusGo 10%: {formatRupiah(Math.round(measurement.delivery_fee * 0.1))} · Pendapatan bersih kurir: {formatRupiah(measurement.delivery_fee - Math.round(measurement.delivery_fee * 0.1))}</small>
+            <small>Biaya admin CampusGo 10 persen: {formatRupiah(Math.round(measurement.delivery_fee * 0.1))} · Pendapatan bersih kurir: {formatRupiah(measurement.delivery_fee - Math.round(measurement.delivery_fee * 0.1))}</small>
           </div>}
           {paymentMethod !== 'CASH' && <div className="payment-instructions">
             <strong>{paymentMethod === 'TRANSFER' ? 'Rekening resmi CampusGo' : 'Tujuan E-Wallet resmi CampusGo'}</strong>
@@ -437,7 +382,7 @@ export default function CustomerPage() {
             </label>
             {proofPreview && <img className="payment-proof-preview" src={proofPreview} alt="Pratinjau bukti pembayaran" />}
           </div>}
-          <button className="button-primary full-width" type="submit" disabled={submitting || measuring || !measurement || zoneLoading || !zoneValidation?.valid || !serviceId || !services.length || !pickupResolved || !destinationResolved || (paymentMethod !== 'CASH' && !paymentProof)}>
+          <button className="button-primary full-width" type="submit" disabled={isSubmitDisabled}>
             <PackagePlus size={17} />{submitting ? 'Membuat pesanan…' : 'Buat pesanan'}
           </button>
         </form>
@@ -445,13 +390,13 @@ export default function CustomerPage() {
           <div className="section-heading"><span className="section-icon"><Route size={20} /></span><div><h2>Rute pengiriman</h2><p>Garis pada peta berasal dari query ST_AsGeoJSON.</p></div></div>
           <div className="route-summary-card">
             <span>Jarak & waktu estimasi</span>
-            <strong>{measurement ? `${measurement.distance_km.toFixed(2)} km` : measuring ? 'Menghitung…' : '—'}</strong>
-            <small>{measurement ? `Sekitar ${formatDuration(measurement.duration_seconds)}` : 'Pilih titik jemput dan tujuan.'}</small>
+            <strong>{measurement ? measurement.distance_km.toFixed(2) + ' km' : measuring ? 'Menghitung…' : '—'}</strong>
+            <small>{measurement ? 'Sekitar ' + formatDuration(measurement.duration_seconds) : 'Pilih titik jemput dan tujuan.'}</small>
           </div>
           <div className="route-summary-card">
             <span>Ongkos kirim</span>
             <strong>{measurement ? formatRupiah(measurement.delivery_fee) : '—'}</strong>
-            <small>{measurement?.pricing ? `Tarif dasar ${formatRupiah(measurement.pricing.base_fee)} + ${formatRupiah(measurement.pricing.per_km_fee)} per km (dibulatkan naik).` : 'Pembayaran dicatat sebagai transaksi berstatus menunggu.'}</small>
+            <small>{measurement?.pricing ? 'Tarif dasar ' + formatRupiah(measurement.pricing.base_fee) + ' + ' + formatRupiah(measurement.pricing.per_km_fee) + ' per km (dibulatkan naik).' : 'Pembayaran dicatat sebagai transaksi berstatus menunggu.'}</small>
           </div>
         </aside>
       </section>
