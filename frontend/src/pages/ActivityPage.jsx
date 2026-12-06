@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ClipboardList, MapPin, PackageCheck, RefreshCw, Star, XCircle } from 'lucide-react';
+import { ClipboardList, MapPin, MessageSquare, PackageCheck, RefreshCw, Star, XCircle } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { apiRequest } from '../api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 import MapViewer from '../components/MapViewer.jsx';
+import OrderChatModal from '../components/OrderChatModal.jsx';
 import RatingModal from '../components/RatingModal.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import { formatRupiah, paymentMethodLabels } from '../utils/formatters.js';
@@ -15,6 +16,7 @@ export default function ActivityPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [ratingOrder, setRatingOrder] = useState(null);
+  const [chatOrder, setChatOrder] = useState(null);
   const [cancelingId, setCancelingId] = useState(null);
   const [message, setMessage] = useState('');
 
@@ -125,20 +127,34 @@ export default function ActivityPage() {
                 routes={route}
                 className="activity-map"
               />}
-              {isCustomer && order.status === 'pending' && <button
-                type="button"
-                className="button-danger compact cancel-order-button"
-                disabled={cancelingId === order.id}
-                onClick={() => cancelOrder(order)}
-              >
-                <XCircle size={15} />{cancelingId === order.id ? 'Membatalkan…' : 'Batalkan Pesanan'}
-              </button>}
-              {canRate && <button className="button-secondary compact" onClick={() => setRatingOrder(order)}><Star size={15} /> Beri rating kurir</button>}
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '10px' }}>
+                {order.courier_id && (
+                  <button type="button" className="button-secondary compact" onClick={() => setChatOrder(order)}>
+                    <MessageSquare size={15} /> {isCustomer ? 'Chat Kurir' : 'Chat Pelanggan'}
+                  </button>
+                )}
+                {isCustomer && order.status === 'pending' && (
+                  <button
+                    type="button"
+                    className="button-danger compact cancel-order-button"
+                    disabled={cancelingId === order.id}
+                    onClick={() => cancelOrder(order)}
+                  >
+                    <XCircle size={15} />{cancelingId === order.id ? 'Membatalkan…' : 'Batalkan Pesanan'}
+                  </button>
+                )}
+                {canRate && (
+                  <button type="button" className="button-secondary compact" onClick={() => setRatingOrder(order)}>
+                    <Star size={15} /> Beri rating kurir
+                  </button>
+                )}
+              </div>
             </article>
           );
         })}</section>
         : <div className="panel empty-note"><ClipboardList size={23} /><strong>Belum ada aktivitas</strong><span>Pesanan yang terkait dengan akun ini akan tampil di sini.</span>{isCustomer && <Link className="button-primary" to="/customer/order">Pesan kurir</Link>}</div>}
       {ratingOrder && <RatingModal order={{ order_id: ratingOrder.id }} courierName={ratingOrder.courier_name || 'kurir'} onClose={() => setRatingOrder(null)} onSubmit={submitRating} />}
+      {chatOrder && <OrderChatModal order={chatOrder} onClose={() => setChatOrder(null)} />}
     </div>
   );
 }

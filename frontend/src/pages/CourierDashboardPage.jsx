@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Bike, CircleDollarSign, LocateFixed, MapPin, PackageCheck, RefreshCw, Route } from 'lucide-react';
+import { Bike, CircleDollarSign, LocateFixed, MapPin, MessageSquare, PackageCheck, RefreshCw, Route } from 'lucide-react';
 import { apiRequest } from '../api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 import MapViewer from '../components/MapViewer.jsx';
+import OrderChatModal from '../components/OrderChatModal.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import { availabilityLabels, formatRupiah } from '../utils/formatters.js';
 
@@ -23,6 +24,7 @@ export default function CourierDashboardPage() {
   const [incoming, setIncoming] = useState([]);
   const [zones, setZones] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
+  const [chatOrder, setChatOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [locating, setLocating] = useState(false);
@@ -193,9 +195,14 @@ export default function CourierDashboardPage() {
                 <div className="activity-route"><span><MapPin size={14} />{order.pickup_address}</span><span><MapPin size={14} />{order.dropoff_address}</span></div>
                 <small>Metode: {order.payment_method === 'transfer' ? 'Transfer Bank' : order.payment_method === 'e_wallet' ? 'E-Wallet' : 'Tunai'} · Pendapatan bersih {formatRupiah(order.courier_earning)}</small>
                 {order.payment_proof_url && <a className="payment-proof-link" href={order.payment_proof_url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>Lihat bukti pembayaran</a>}
-                {order.status === 'accepted' || order.status === 'assigned'
-                  ? <button className="button-primary compact" type="button" onClick={(event) => { event.stopPropagation(); updateStatus(order, 'picked_up', 'Barang sudah dijemput.'); }} disabled={busy}>Ambil Barang</button>
-                  : <button className="button-primary compact" type="button" onClick={(event) => { event.stopPropagation(); updateStatus(order, 'completed', 'Pengantaran selesai. Status kurir kembali tersedia.'); }} disabled={busy}>Selesaikan Pengantaran</button>}
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
+                  {order.status === 'accepted' || order.status === 'assigned'
+                    ? <button className="button-primary compact" type="button" onClick={(event) => { event.stopPropagation(); updateStatus(order, 'picked_up', 'Barang sudah dijemput.'); }} disabled={busy}>Ambil Barang</button>
+                    : <button className="button-primary compact" type="button" onClick={(event) => { event.stopPropagation(); updateStatus(order, 'completed', 'Pengantaran selesai. Status kurir kembali tersedia.'); }} disabled={busy}>Selesaikan Pengantaran</button>}
+                  <button className="button-secondary compact" type="button" onClick={(event) => { event.stopPropagation(); setChatOrder(order); }}>
+                    <MessageSquare size={14} /> Chat Pelanggan
+                  </button>
+                </div>
               </article>
             ))}</div>
             : <div className="empty-note">Belum ada order yang Anda terima.</div>}
@@ -218,6 +225,8 @@ export default function CourierDashboardPage() {
           {selectedOrder && <div className="map-route-summary"><span><MapPin size={14} /> Jemput: {selectedOrder.pickup_address}</span><span><MapPin size={14} /> Tujuan: {selectedOrder.dropoff_address}</span><StatusBadge status={selectedOrder.status} /></div>}
         </section>
       </div>
+
+      {chatOrder && <OrderChatModal order={chatOrder} onClose={() => setChatOrder(null)} />}
     </div>
   );
 }
