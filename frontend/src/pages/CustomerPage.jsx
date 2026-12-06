@@ -323,6 +323,7 @@ export default function CustomerPage() {
             </select>
           </label>
           {!loadingServices && services.length === 0 && <div className="notice error">Belum ada layanan mitra yang disetujui Admin, sehingga pesanan belum dapat dibuat.</div>}
+
           <div className="preset-grid">
             <div className="location-search-field">
               <label className="field-label" htmlFor="pickup-address">Alamat / nama lokasi jemput</label>
