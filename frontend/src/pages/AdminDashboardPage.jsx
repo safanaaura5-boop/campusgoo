@@ -1,662 +1,859 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  BadgeCheck,
   BarChart3,
-  CircleDollarSign,
-  Eye,
-  EyeOff,
-  MapPinned,
-  PackageCheck,
+  Bike,
+  Calendar,
+  CheckCircle2,
+  CreditCard,
+  Download,
+  ExternalLink,
+  MapPin,
+  Package,
   Printer,
   RefreshCw,
-  Route,
-  Star,
-  UserCheck,
-  UserX,
-  Users
+  RotateCcw,
+  ShieldCheck,
+  Store,
+  Users,
+  XCircle
 } from 'lucide-react';
 import { apiRequest } from '../api.js';
-import { useAuth } from '../auth/AuthContext.jsx';
 import MapViewer from '../components/MapViewer.jsx';
-import SpatialRouteExplorer from '../components/SpatialRouteExplorer.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import { formatRupiah } from '../utils/formatters.js';
+import './AdminDashboardPage.css';
 
-const statusNames = { pending: 'Menunggu', approved: 'Disetujui', rejected: 'Ditolak' };
-const roleLabels = { customer: 'Pelanggan', courier: 'Kurir', admin: 'Admin' };
-const activeStatus = ['pending', 'accepted', 'assigned', 'picked_up'];
-const tabs = [
-  { id: 'overview', label: 'Ringkasan & Peta', icon: MapPinned },
-  { id: 'partners', label: 'Mitra', icon: BadgeCheck },
-  { id: 'orders', label: 'Pesanan', icon: PackageCheck },
-  { id: 'payments', label: 'Pembayaran', icon: CircleDollarSign },
-  { id: 'routes', label: 'Rute', icon: Route },
-  { id: 'users', label: 'Pengguna', icon: Users },
-  { id: 'ratings', label: 'Ulasan', icon: Star },
-  { id: 'sales', label: 'Omzet & Laporan', icon: BarChart3 }
-];
+function toLocalDateInputValue(dateObj) {
+  const year = dateObj.getFullYear();
+  const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const day = String(dateObj.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function formatDateId(dateString) {
+  if (!dateString) return '—';
+  const parsed = new Date(dateString);
+  if (Number.isNaN(parsed.getTime())) return String(dateString);
+  return parsed.toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  });
+}
+
+function escapeCsvCell(value) {
+  const str = value == null ? '' : String(value);
+  if (/[",\n;]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
 
 export default function AdminDashboardPage() {
-  const { user } = useAuth();
-  const [activeTab, setActiveTab] = useState('overview');
-  const [overview, setOverview] = useState(null);
-  const [locations, setLocations] = useState([]);
-  const [zones, setZones] = useState(null);
-  const [routes, setRoutes] = useState([]);
+  const [activeTab, setActiveTab] = useState('sales');
+
+  const [users, setUsers] = useState([]);
   const [partners, setPartners] = useState([]);
   const [orders, setOrders] = useState([]);
   const [payments, setPayments] = useState([]);
   const [couriers, setCouriers] = useState([]);
-  const [usersList, setUsersList] = useState([]);
-  const [ratingsList, setRatingsList] = useState([]);
-  const [selectedCouriers, setSelectedCouriers] = useState({});
-  const [routeEdits, setRouteEdits] = useState({});
+  const [zones, setZones] = useState(null);
+
+  // Filter tanggal untuk tab Laporan Omzet & Penjualan
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+
+  const [assignCourierByOrder, setAssignCourierByOrder] = useState({});
   const [loading, setLoading] = useState(true);
+  const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const [savingId, setSavingId] = useState(null);
 
-  const load = useCallback(async () => {
-    const [
-      overviewResult,
-      routeResult,
-      partnerResult,
-      orderResult,
-      paymentResult,
-      courierResult,
-      userResult,
-      ratingResult
-    ] = await Promise.all([
-      apiRequest('/admin/overview'),
-      apiRequest('/admin/routes'),
-      apiRequest('/admin/partners'),
-      apiRequest('/admin/orders'),
-      apiRequest('/admin/payments'),
-      apiRequest('/couriers'),
-      apiRequest('/admin/users'),
-      apiRequest('/admin/ratings')
-    ]);
-    setOverview(overviewResult.overview);
-    setLocations(overviewResult.locations);
-    setZones(overviewResult.zones);
-    setRoutes(routeResult.routes);
+  const loadAdminData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const [usersRes, partnersRes, ordersRes, paymentsRes, couriersRes, zonesRes] = await Promise.all([
+        apiRequest('/admin/users').catch(() => ({ users: [] })),
+        apiRequest('/admin/partners')
+          .catch(() => apiRequest('/partner/services?include_unverified=1'))
+          .catch(() => ({ partners: [], services: [] })),
+        apiRequest('/admin/orders')
+          .catch(() => apiRequest('/orders'))
+          .catch(() => ({ orders: [] })),
+        apiRequest('/admin/payments').catch(() => ({ payments: [] })),
+        apiRequest('/couriers').catch(() => ({ couriers: [] })),
+        apiRequest('/spatial/zones').catch(() => ({ zones: null }))
+      ]);
 
-    const uniquePartners = [];
-    const seenPartnerKeys = new Set();
-    for (const p of partnerResult.partners) {
-      const key = `${p.user_id}-${String(p.service_name || '').trim().toLowerCase()}`;
-      if (seenPartnerKeys.has(key)) continue;
-      seenPartnerKeys.add(key);
-      uniquePartners.push(p);
+      setUsers(usersRes.users || []);
+      setPartners(partnersRes.partners || partnersRes.services || []);
+      setOrders(ordersRes.orders || []);
+      setPayments(paymentsRes.payments || []);
+      setCouriers(couriersRes.couriers || []);
+      setZones(zonesRes.zones || null);
+      if (!silent) setError('');
+    } catch (requestError) {
+      if (!silent) setError(requestError.message);
+    } finally {
+      if (!silent) setLoading(false);
     }
-    setPartners(uniquePartners);
-    setOrders(orderResult.orders);
-    setPayments(paymentResult.payments);
-    setCouriers(courierResult.couriers);
-    setUsersList(userResult.users);
-    setRatingsList(ratingResult.ratings);
-    setRouteEdits((current) => {
-      const next = { ...current };
-      routeResult.routes.forEach((route) => {
-        if (!next[route.id]) next[route.id] = {
-          distance_meters: Math.round(Number(route.distance_km || 0) * 1000),
-          duration_seconds: Number(route.duration_seconds || 0)
-        };
-      });
-      return next;
-    });
   }, []);
 
   useEffect(() => {
-    let active = true;
-    let timer;
-    const refresh = async () => {
-      try {
-        await load();
-        if (active) setError('');
-      } catch (requestError) {
-        if (active) setError(requestError.message);
-      } finally {
-        if (active) {
-          setLoading(false);
-          timer = window.setTimeout(refresh, 6000);
-        }
-      }
-    };
-    refresh();
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [load]);
+    loadAdminData(false);
+    const interval = setInterval(() => loadAdminData(true), 10000);
+    return () => clearInterval(interval);
+  }, [loadAdminData]);
 
-  const availableCouriers = useMemo(
-    () => couriers.filter((c) => c.availability_status === 'AVAILABLE'),
-    [couriers]
-  );
-
-  const mapMarkers = useMemo(() => {
-    const seen = new Set();
-    return locations
+  // Gabungkan transaksi lunas dari endpoint /admin/payments atau fallback dari /orders
+  const allPaidTransactions = useMemo(() => {
+    const sourceList = payments.length > 0 ? payments : orders;
+    return sourceList
       .filter((item) => {
-        const key = `${item.spatial_type}-${Number(item.location_lat).toFixed(5)}-${Number(item.location_lng).toFixed(5)}-${item.label}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
+        const payStatus = String(item.payment_status || item.status || '').toLowerCase();
+        const orderStatus = String(item.order_status || item.status || '').toLowerCase();
+        return payStatus === 'paid' || orderStatus === 'completed' || orderStatus === 'delivered';
       })
-      .map((item) => ({
-        courier_id: `${item.spatial_type}-${item.feature_id}`,
-        full_name: item.label,
-        current_location: { lat: Number(item.location_lat), lng: Number(item.location_lng) },
-        marker_type: item.spatial_type === 'service' ? 'partner' : 'courier'
-      }));
-  }, [locations]);
-
-  const routeFeatures = useMemo(() => ({
-    type: 'FeatureCollection',
-    features: routes.filter((route) => activeStatus.includes(route.order_status)).map((route) => ({
-      type: 'Feature',
-      geometry: route.route_geometry,
-      properties: { order_code: route.order_code, order_status: route.order_status }
-    }))
-  }), [routes]);
-
-  const salesSummary = useMemo(() => {
-    const paidRows = payments.filter((p) => String(p.status).toLowerCase() === 'paid');
-    const grossOmzet = paidRows.reduce((sum, p) => sum + Number(p.total_amount ?? p.amount ?? 0), 0);
-    const adminIncome = paidRows.reduce((sum, p) => sum + Number(p.admin_fee || 0), 0);
-    const courierIncome = paidRows.reduce((sum, p) => sum + Number(p.courier_earning || 0), 0);
-    const byMethod = { cash: 0, transfer: 0, e_wallet: 0 };
-    for (const p of paidRows) {
-      const m = String(p.method || '').toLowerCase();
-      const val = Number(p.total_amount ?? p.amount ?? 0);
-      if (m in byMethod) byMethod[m] += val;
-    }
-    return { paidCount: paidRows.length, grossOmzet, adminIncome, courierIncome, byMethod, paidRows };
-  }, [payments]);
-
-  const refreshNow = async () => {
-    setError('');
-    try {
-      await load();
-      setMessage('Data monitoring diperbarui.');
-    } catch (requestError) {
-      setError(requestError.message);
-    }
-  };
-
-  const changeVerification = async (partner, verification_status) => {
-    setSavingId(`partner-${partner.user_id}`);
-    setError('');
-    setMessage('');
-    try {
-      await apiRequest(`/admin/partners/${partner.user_id}/verification`, {
-        method: 'PATCH',
-        body: JSON.stringify({ verification_status })
+      .map((item) => {
+        const gross = Number(item.total_amount ?? item.delivery_fee ?? item.total_price ?? 0);
+        const adminFee = item.admin_fee != null ? Number(item.admin_fee) : Math.round(gross * 0.1);
+        const courierNet = item.courier_earning != null ? Number(item.courier_earning) : Math.max(0, gross - adminFee);
+        const rawDate = item.paid_at || item.created_at || item.order_created_at || '';
+        return {
+          id: item.payment_id || item.order_id || item.id,
+          order_code: item.order_code || `CG-${String(item.order_id || item.id || '').padStart(6, '0')}`,
+          customer_name: item.customer_name || 'Pelanggan',
+          courier_name: item.courier_name || '—',
+          service_name: item.service_name || 'Reguler',
+          payment_method: String(item.payment_method || 'CASH').toUpperCase(),
+          payment_status: String(item.payment_status || 'PAID').toUpperCase(),
+          transaction_date: rawDate,
+          gross_amount: gross,
+          admin_fee: adminFee,
+          courier_earning: courierNet
+        };
       });
-      await load();
-      setMessage(`Status layanan ${partner.service_name} diubah menjadi ${statusNames[verification_status]}.`);
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setSavingId(null);
-    }
-  };
+  }, [payments, orders]);
 
-  const assignCourierToOrder = async (order) => {
-    const courierId = Number(selectedCouriers[order.id] || availableCouriers[0]?.id || 0);
-    if (!courierId) {
-      setError('Pilih kurir yang tersedia terlebih dahulu.');
+  // Terapkan filter rentang tanggal (Dari Tanggal - Sampai Tanggal)
+  const filteredTransactions = useMemo(() => {
+    return allPaidTransactions.filter((trx) => {
+      if (!startDate && !endDate) return true;
+      if (!trx.transaction_date) return false;
+      const parsed = new Date(trx.transaction_date);
+      if (Number.isNaN(parsed.getTime())) return false;
+      const localYmd = toLocalDateInputValue(parsed);
+      if (startDate && localYmd < startDate) return false;
+      if (endDate && localYmd > endDate) return false;
+      return true;
+    });
+  }, [allPaidTransactions, startDate, endDate]);
+
+  // Hitung rekapitulasi omzet kotor, biaya admin 10%, pendapatan kurir, dan metode bayar
+  const salesSummary = useMemo(() => {
+    let grossTotal = 0;
+    let adminTotal = 0;
+    let courierTotal = 0;
+    const byMethod = {
+      E_WALLET: { count: 0, total: 0 },
+      TRANSFER: { count: 0, total: 0 },
+      CASH: { count: 0, total: 0 }
+    };
+
+    for (const trx of filteredTransactions) {
+      grossTotal += trx.gross_amount;
+      adminTotal += trx.admin_fee;
+      courierTotal += trx.courier_earning;
+      const methodKey = byMethod[trx.payment_method] ? trx.payment_method : 'CASH';
+      byMethod[methodKey].count += 1;
+      byMethod[methodKey].total += trx.gross_amount;
+    }
+
+    return {
+      transactionCount: filteredTransactions.length,
+      grossTotal,
+      adminTotal,
+      courierTotal,
+      byMethod
+    };
+  }, [filteredTransactions]);
+
+  const periodLabel = useMemo(() => {
+    if (startDate && endDate) return `${formatDateId(startDate)} s.d. ${formatDateId(endDate)}`;
+    if (startDate) return `Mulai ${formatDateId(startDate)}`;
+    if (endDate) return `Sampai dengan ${formatDateId(endDate)}`;
+    return 'Semua Periode Transaksi';
+  }, [startDate, endDate]);
+
+  const handleApplyDatePreset = (preset) => {
+    const today = new Date();
+    if (preset === 'all') {
+      setStartDate('');
+      setEndDate('');
       return;
     }
-    setSavingId(`assign-${order.id}`);
-    setError('');
-    setMessage('');
-    try {
-      await apiRequest(`/orders/${order.id}/assign`, {
-        method: 'PATCH',
-        body: JSON.stringify({ courier_id: courierId })
-      });
-      await load();
-      setMessage(`Kurir berhasil ditugaskan untuk pesanan ${order.order_code}.`);
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setSavingId(null);
+    if (preset === 'today') {
+      const ymd = toLocalDateInputValue(today);
+      setStartDate(ymd);
+      setEndDate(ymd);
+      return;
+    }
+    if (preset === '7days') {
+      const past = new Date(today);
+      past.setDate(today.getDate() - 6);
+      setStartDate(toLocalDateInputValue(past));
+      setEndDate(toLocalDateInputValue(today));
+      return;
+    }
+    if (preset === 'month') {
+      const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
+      setStartDate(toLocalDateInputValue(firstDay));
+      setEndDate(toLocalDateInputValue(today));
     }
   };
 
-  const updatePayment = async (payment, status) => {
-    setSavingId(`payment-${payment.id}`);
+  const handleExportCsv = () => {
+    if (!filteredTransactions.length) {
+      setError('Tidak ada data transaksi lunas pada rentang tanggal ini untuk diekspor.');
+      return;
+    }
+    setError('');
+
+    const headers = [
+      'No',
+      'Kode Pesanan',
+      'Tanggal Transaksi',
+      'Pelanggan',
+      'Kurir / Mitra',
+      'Metode Pembayaran',
+      'Omzet Kotor (Rp)',
+      'Biaya Admin 10% (Rp)',
+      'Pendapatan Bersih Kurir (Rp)'
+    ];
+
+    const rows = filteredTransactions.map((trx, idx) => [
+      idx + 1,
+      trx.order_code,
+      formatDateId(trx.transaction_date),
+      trx.customer_name,
+      `${trx.courier_name} (${trx.service_name})`,
+      trx.payment_method,
+      trx.gross_amount,
+      trx.admin_fee,
+      trx.courier_earning
+    ]);
+
+    rows.push([]);
+    rows.push([
+      '',
+      'TOTAL REKAPITULASI',
+      periodLabel,
+      `${salesSummary.transactionCount} Transaksi`,
+      '',
+      '',
+      salesSummary.grossTotal,
+      salesSummary.adminTotal,
+      salesSummary.courierTotal
+    ]);
+
+    const csvContent = '\uFEFF' + [headers, ...rows]
+      .map((row) => row.map(escapeCsvCell).join(','))
+      .join('\r\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const suffix = startDate || endDate ? `${startDate || 'awal'}_sd_${endDate || 'akhir'}` : toLocalDateInputValue(new Date());
+    link.href = url;
+    link.download = `laporan-omzet-campusgo-${suffix}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setMessage('File laporan CSV berhasil diunduh.');
+  };
+
+  const handlePrintReport = () => {
+    window.print();
+  };
+
+  const handleVerifyPartner = async (partnerId, status) => {
+    if (busyAction) return;
+    setBusyAction(true);
     setError('');
     try {
-      await apiRequest(`/admin/payments/${payment.id}/status`, {
+      await apiRequest(`/admin/partners/${partnerId}/verify`, {
         method: 'PATCH',
-        body: JSON.stringify({ status: status.toUpperCase() })
+        body: JSON.stringify({ verification_status: status })
       });
-      await load();
-      setMessage(`Pembayaran ${payment.order_code} diperbarui.`);
+      setMessage(`Status verifikasi mitra diperbarui menjadi ${status}.`);
+      await loadAdminData(true);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
-      setSavingId(null);
+      setBusyAction(false);
     }
   };
 
-  const saveRoute = async (route) => {
-    const values = routeEdits[route.id];
-    setSavingId(`route-${route.id}`);
+  const handleVerifyPayment = async (paymentId, status) => {
+    if (busyAction) return;
+    setBusyAction(true);
     setError('');
     try {
-      await apiRequest(`/admin/routes/${route.id}`, {
+      await apiRequest(`/admin/payments/${paymentId}/verify`, {
         method: 'PATCH',
-        body: JSON.stringify({
-          distance_meters: Number(values.distance_meters),
-          duration_seconds: Number(values.duration_seconds)
-        })
+        body: JSON.stringify({ payment_status: status })
       });
-      await load();
-      setMessage(`Data rute ${route.order_code} disimpan.`);
+      setMessage(`Status pembayaran diperbarui menjadi ${status}.`);
+      await loadAdminData(true);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
-      setSavingId(null);
+      setBusyAction(false);
     }
   };
 
-  const toggleUserActive = async (targetUser) => {
-    const nextActive = !Boolean(targetUser.is_active);
-    setSavingId(`user-${targetUser.id}`);
+  const handleManualAssignCourier = async (orderId) => {
+    const courierId = assignCourierByOrder[orderId];
+    if (!courierId || busyAction) return;
+    setBusyAction(true);
     setError('');
-    setMessage('');
     try {
-      await apiRequest(`/admin/users/${targetUser.id}/active`, {
+      await apiRequest(`/admin/orders/${orderId}/assign`, {
         method: 'PATCH',
-        body: JSON.stringify({ is_active: nextActive })
+        body: JSON.stringify({ courier_id: Number(courierId) })
       });
-      await load();
-      setMessage(`Akun ${targetUser.name} berhasil ${nextActive ? 'diaktifkan' : 'dinonaktifkan'}.`);
+      setMessage('Kurir berhasil ditugaskan ke pesanan.');
+      await loadAdminData(true);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
-      setSavingId(null);
+      setBusyAction(false);
     }
   };
 
-  const toggleRatingVisibility = async (rating) => {
-    const nextVisible = !Boolean(rating.is_visible);
-    setSavingId(`rating-${rating.id}`);
+  const handleToggleUserActive = async (user) => {
+    if (busyAction) return;
+    setBusyAction(true);
     setError('');
-    setMessage('');
     try {
-      await apiRequest(`/admin/ratings/${rating.id}/visibility`, {
+      await apiRequest(`/admin/users/${user.id || user.user_id}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ is_visible: nextVisible })
+        body: JSON.stringify({ is_active: !user.is_active })
       });
-      await load();
-      setMessage(`Ulasan pesanan ${rating.order_code} ${nextVisible ? 'ditampilkan' : 'disembunyikan'}.`);
+      setMessage('Status akun pengguna diperbarui.');
+      await loadAdminData(true);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
-      setSavingId(null);
+      setBusyAction(false);
     }
   };
 
-  if (loading) return <div className="app-loading">Memuat dashboard Admin…</div>;
+  const mapCouriers = useMemo(() => {
+    return couriers
+      .filter((c) => c.location_lat != null && c.location_lng != null)
+      .map((c) => ({
+        courier_id: c.courier_id || c.id,
+        full_name: `${c.full_name} (${c.availability_status})`,
+        current_location: { lat: Number(c.location_lat), lng: Number(c.location_lng) },
+        vehicle_type: c.vehicle_type || 'MOTORCYCLE',
+        marker_type: 'courier'
+      }));
+  }, [couriers]);
 
-  const stats = overview ? [
-    { label: 'Pengguna aktif', value: overview.customers, icon: Users, tab: 'users' },
-    { label: 'Mitra terdaftar', value: overview.partners, icon: BadgeCheck, tab: 'partners' },
-    { label: 'Total pesanan', value: overview.orders, icon: MapPinned, tab: 'orders' },
-    { label: 'Pesanan aktif', value: overview.active_orders, icon: PackageCheck, tab: 'orders' },
-    { label: 'Menunggu verifikasi', value: overview.pending_partners, icon: BadgeCheck, tab: 'partners' },
-    { label: 'Pembayaran lunas', value: formatRupiah(overview.paid_total), icon: CircleDollarSign, tab: 'payments' },
-    { label: 'Pendapatan biaya admin CampusGo', value: formatRupiah(overview.total_admin_fees), icon: CircleDollarSign, tab: 'sales' }
-  ] : [];
+  if (loading) return <div className="app-loading">Memuat dashboard administrator CampusGo…</div>;
 
   return (
     <div className="page-stack">
-      <div className="page-title-row">
+      <div className="page-title-row no-print">
         <div>
-          <span className="eyebrow">Ruang administrasi</span>
-          <h1>Monitoring CampusGo</h1>
-          <p>Pilih tab atau klik kartu statistik di atas untuk membuka bagian yang dibutuhkan.</p>
+          <span className="eyebrow">Panel Kontrol Administrator</span>
+          <h1>Dashboard manajemen & keuangan CampusGo</h1>
+          <p>Kelola pengguna, verifikasi mitra, monitoring pesanan & peta spasial, serta cetak laporan omzet bersih.</p>
         </div>
         <div className="activity-header-actions">
-          {activeTab === 'sales' && (
-            <button type="button" className="button-primary" onClick={() => window.print()}>
-              <Printer size={15} /> Cetak Laporan
-            </button>
-          )}
-          <button type="button" className="button-secondary" onClick={refreshNow}>
-            <RefreshCw size={15} /> Perbarui sekarang
+          <button type="button" className="button-secondary compact" onClick={() => loadAdminData(false)}>
+            <RefreshCw size={14} /> Segarkan Data
           </button>
         </div>
       </div>
 
-      {error && <div className="notice error" role="alert">{error}</div>}
-      {message && <div className="notice" role="status">{message}</div>}
+      {error && <div className="notice error no-print" role="alert">{error}</div>}
+      {message && <div className="notice no-print" role="status">{message}</div>}
 
-      <section className="admin-stats role-dashboard-stats">
-        {stats.map(({ label, value, icon: Icon, tab }) => (
-          <button
-            type="button"
-            className={`admin-stat-card ${activeTab === tab ? 'active' : ''}`}
-            style={{ cursor: 'pointer', textAlign: 'left' }}
-            key={label}
-            onClick={() => setActiveTab(tab)}
-          >
-            <span className="admin-stat-icon"><Icon size={20} /></span>
-            <span className="admin-stat-title">{label}</span>
-            <strong>{value}</strong>
-          </button>
-        ))}
-      </section>
+      {/* Tab Navigasi Admin (disembunyikan saat print) */}
+      <div className="no-print" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className={activeTab === 'sales' ? 'button-primary compact' : 'button-secondary compact'}
+          onClick={() => setActiveTab('sales')}
+        >
+          <BarChart3 size={14} /> Laporan Omzet & Penjualan
+        </button>
+        <button
+          type="button"
+          className={activeTab === 'orders' ? 'button-primary compact' : 'button-secondary compact'}
+          onClick={() => setActiveTab('orders')}
+        >
+          <Package size={14} /> Pesanan & Peta ({orders.length})
+        </button>
+        <button
+          type="button"
+          className={activeTab === 'payments' ? 'button-primary compact' : 'button-secondary compact'}
+          onClick={() => setActiveTab('payments')}
+        >
+          <CreditCard size={14} /> Verifikasi Pembayaran ({payments.length})
+        </button>
+        <button
+          type="button"
+          className={activeTab === 'partners' ? 'button-primary compact' : 'button-secondary compact'}
+          onClick={() => setActiveTab('partners')}
+        >
+          <Store size={14} /> Verifikasi Mitra ({partners.length})
+        </button>
+        <button
+          type="button"
+          className={activeTab === 'users' ? 'button-primary compact' : 'button-secondary compact'}
+          onClick={() => setActiveTab('users')}
+        >
+          <Users size={14} /> Pengguna ({users.length})
+        </button>
+      </div>
 
-      <nav className="panel" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', padding: '10px' }} aria-label="Bagian dashboard admin">
-        {tabs.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            className={activeTab === id ? 'button-primary compact' : 'button-secondary compact'}
-            onClick={() => setActiveTab(id)}
-          >
-            <Icon size={15} /> {label}
-          </button>
-        ))}
-      </nav>
+      {/* =================================================================
+          TAB 1: LAPORAN OMZET & PENJUALAN (FILTER TANGGAL, CSV, CLEAN PRINT)
+         ================================================================= */}
+      {activeTab === 'sales' && (
+        <section className="panel">
+          {/* Toolbar Filter & Ekspor (tidak ikut tercetak) */}
+          <div className="admin-report-toolbar no-print">
+            <div className="admin-report-filters">
+              <label className="admin-date-field" htmlFor="filter-start-date">
+                <span><Calendar size={13} style={{ verticalAlign: 'middle', marginRight: '4px' }} />Dari Tanggal</span>
+                <input
+                  id="filter-start-date"
+                  type="date"
+                  value={startDate}
+                  onChange={(event) => setStartDate(event.target.value)}
+                />
+              </label>
 
-      {activeTab === 'overview' && (
-        <>
-          <section className="panel admin-map-panel">
-            <div className="section-heading">
-              <span className="section-icon"><MapPinned size={20} /></span>
-              <div><h2>Peta armada & transaksi aktif</h2><p>{mapMarkers.length} titik spasial · {routeFeatures.features.length} rute aktif</p></div>
+              <label className="admin-date-field" htmlFor="filter-end-date">
+                <span><Calendar size={13} style={{ verticalAlign: 'middle', marginRight: '4px' }} />Sampai Tanggal</span>
+                <input
+                  id="filter-end-date"
+                  type="date"
+                  value={endDate}
+                  onChange={(event) => setEndDate(event.target.value)}
+                />
+              </label>
+
+              <div className="admin-preset-group">
+                <button
+                  type="button"
+                  className={!startDate && !endDate ? 'button-primary compact' : 'button-secondary compact'}
+                  onClick={() => handleApplyDatePreset('all')}
+                >
+                  Semua
+                </button>
+                <button
+                  type="button"
+                  className="button-secondary compact"
+                  onClick={() => handleApplyDatePreset('today')}
+                >
+                  Hari Ini
+                </button>
+                <button
+                  type="button"
+                  className="button-secondary compact"
+                  onClick={() => handleApplyDatePreset('7days')}
+                >
+                  7 Hari Terakhir
+                </button>
+                <button
+                  type="button"
+                  className="button-secondary compact"
+                  onClick={() => handleApplyDatePreset('month')}
+                >
+                  Bulan Ini
+                </button>
+                {(startDate || endDate) && (
+                  <button
+                    type="button"
+                    className="button-secondary compact"
+                    onClick={() => handleApplyDatePreset('all')}
+                    title="Reset filter tanggal"
+                  >
+                    <RotateCcw size={13} /> Reset
+                  </button>
+                )}
+              </div>
+
+              <div className="admin-export-actions">
+                <button
+                  type="button"
+                  className="button-secondary compact"
+                  onClick={handleExportCsv}
+                >
+                  <Download size={14} /> Unduh CSV
+                </button>
+                <button
+                  type="button"
+                  className="button-primary compact"
+                  onClick={handlePrintReport}
+                >
+                  <Printer size={14} /> Cetak Laporan
+                </button>
+              </div>
             </div>
-            <MapViewer
-              center={user.location_lat == null || user.location_lng == null ? undefined : { lat: Number(user.location_lat), lng: Number(user.location_lng) }}
-              couriers={mapMarkers}
-              zones={zones}
-              routes={routeFeatures}
-              className="admin-map"
-            />
-            <div className="map-legend spatial-legend">
-              <span><i className="legend-area" /> Zona kampus</span>
-              <span><i className="legend-line" /> Rute aktif LINESTRING</span>
-              <span><i className="legend-dot courier-dot" /> Kurir, pickup, tujuan</span>
-            </div>
-          </section>
-          <SpatialRouteExplorer user={user} zones={zones} routes={routeFeatures} extraLocations={mapMarkers} />
-        </>
-      )}
-
-      {activeTab === 'partners' && (
-        <section className="panel partner-review-panel">
-          <div className="section-heading">
-            <span className="section-icon"><BadgeCheck size={20} /></span>
-            <div><h2>Kelola & verifikasi layanan mitra</h2><p>{overview?.pending_partners || 0} layanan menunggu verifikasi.</p></div>
           </div>
-          {partners.length
-            ? <div className="partner-review-list">{partners.map((partner) => (
-              <article className="partner-review-card" key={partner.user_id}>
-                <div>
-                  <strong>{partner.service_name}</strong>
-                  <span>{partner.name} · {partner.email}</span>
-                  <small>{partner.service_area || 'Area layanan belum diatur'} · {statusNames[partner.verification_status] || partner.verification_status}</small>
-                </div>
-                <div className="partner-review-actions">
-                  <button className="button-secondary compact" disabled={savingId === `partner-${partner.user_id}` || partner.verification_status === 'approved'} onClick={() => changeVerification(partner, 'approved')}>Setujui</button>
-                  <button className="button-danger compact" disabled={savingId === `partner-${partner.user_id}` || partner.verification_status === 'rejected'} onClick={() => changeVerification(partner, 'rejected')}>Tolak</button>
-                </div>
-              </article>
-            ))}</div>
-            : <div className="empty-note">Belum ada layanan mitra.</div>}
+
+          {/* AREA BERSIH YANG DICETAK OLEH @media print */}
+          <div id="printable-sales-report" className="print-report-sheet">
+            <div className="print-letterhead">
+              <div className="print-letterhead-brand">
+                <h2>LAPORAN OMZET & BAGI HASIL CAMPUSGO</h2>
+                <p>Layanan Antar & Mobilitas Kampus Terpadu Universitas Bangka Belitung (Balunijuk – Pangkalpinang)</p>
+              </div>
+              <div className="print-letterhead-meta">
+                <div><strong>Periode:</strong> {periodLabel}</div>
+                <div><strong>Tanggal Cetak:</strong> {new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })}</div>
+              </div>
+            </div>
+
+            <div className="print-summary-grid">
+              <div className="print-summary-card">
+                <small>Total Transaksi Lunas</small>
+                <strong>{salesSummary.transactionCount} transaksi</strong>
+              </div>
+              <div className="print-summary-card">
+                <small>Omzet Kotor</small>
+                <strong>{formatRupiah(salesSummary.grossTotal)}</strong>
+              </div>
+              <div className="print-summary-card">
+                <small>Pendapatan Biaya Admin (10%)</small>
+                <strong style={{ color: '#0f766e' }}>{formatRupiah(salesSummary.adminTotal)}</strong>
+              </div>
+              <div className="print-summary-card">
+                <small>Pendapatan Bersih Kurir (90%)</small>
+                <strong style={{ color: '#15803d' }}>{formatRupiah(salesSummary.courierTotal)}</strong>
+              </div>
+            </div>
+
+            <div className="print-method-row">
+              <strong>Rincian Metode Pembayaran:</strong>
+              <span>E-Wallet: {salesSummary.byMethod.E_WALLET.count}x ({formatRupiah(salesSummary.byMethod.E_WALLET.total)})</span>
+              <span>·</span>
+              <span>Transfer Bank: {salesSummary.byMethod.TRANSFER.count}x ({formatRupiah(salesSummary.byMethod.TRANSFER.total)})</span>
+              <span>·</span>
+              <span>Tunai (Cash): {salesSummary.byMethod.CASH.count}x ({formatRupiah(salesSummary.byMethod.CASH.total)})</span>
+            </div>
+
+            <div className="print-table-wrapper">
+              <table className="print-report-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: '42px' }}>No</th>
+                    <th>Kode Order</th>
+                    <th>Tanggal</th>
+                    <th>Pelanggan</th>
+                    <th>Kurir / Mitra</th>
+                    <th>Metode</th>
+                    <th className="num">Omzet Kotor</th>
+                    <th className="num">Admin (10%)</th>
+                    <th className="num">Hak Kurir</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredTransactions.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} style={{ textAlign: 'center', color: '#64748b', padding: '18px' }}>
+                        Tidak ada transaksi lunas pada periode tanggal yang dipilih.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredTransactions.map((trx, index) => (
+                      <tr key={`${trx.id}-${index}`}>
+                        <td>{index + 1}</td>
+                        <td><strong>{trx.order_code}</strong></td>
+                        <td>{formatDateId(trx.transaction_date)}</td>
+                        <td>{trx.customer_name}</td>
+                        <td>{trx.courier_name}</td>
+                        <td>{trx.payment_method}</td>
+                        <td className="num">{formatRupiah(trx.gross_amount)}</td>
+                        <td className="num">{formatRupiah(trx.admin_fee)}</td>
+                        <td className="num">{formatRupiah(trx.courier_earning)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                {filteredTransactions.length > 0 && (
+                  <tfoot>
+                    <tr>
+                      <td colSpan={6}>TOTAL ({salesSummary.transactionCount} TRANSAKSI LUNAS)</td>
+                      <td className="num">{formatRupiah(salesSummary.grossTotal)}</td>
+                      <td className="num">{formatRupiah(salesSummary.adminTotal)}</td>
+                      <td className="num">{formatRupiah(salesSummary.courierTotal)}</td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+
+            {/* Blok Tanda Tangan (hanya muncul saat dicetak) */}
+            <div className="print-signature-block">
+              <div className="print-signature-box">
+                <div>Pangkalpinang, {new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })}</div>
+                <div>Administrator CampusGo</div>
+                <div className="print-signature-space" />
+                <div><strong>( _______________________ )</strong></div>
+              </div>
+            </div>
+          </div>
         </section>
       )}
 
+      {/* =================================================================
+          TAB 2: MONITORING PESANAN & PETA SPASIAL
+         ================================================================= */}
       {activeTab === 'orders' && (
-        <section className="panel admin-table-panel">
-          <div className="section-heading">
-            <span className="section-icon"><MapPinned size={20} /></span>
-            <div><h2>Monitoring seluruh pesanan</h2><p>Status order, pembayaran, bukti pengantaran, dan penugasan kurir manual.</p></div>
-          </div>
-          <div className="table-wrap"><table><thead><tr><th>Order</th><th>Pelanggan / kurir</th><th>Layanan</th><th>Status</th><th>Pembayaran</th><th>Total / admin / kurir</th><th>Bukti</th><th>Penugasan Kurir</th></tr></thead>
-            <tbody>{orders.map((order) => (
-              <tr key={order.id}>
-                <td><strong>{order.order_code}</strong><small>{order.item_description}</small></td>
-                <td>{order.customer_name}<small>{order.courier_name || 'Kurir belum menerima'}</small></td>
-                <td>{order.service_name || 'Umum'}</td>
-                <td><StatusBadge status={order.status} /></td>
-                <td><StatusBadge status={(order.payment_status || 'pending').toUpperCase()} kind="payment" /></td>
-                <td>{formatRupiah(order.total_amount || order.delivery_fee)}<small>Admin {formatRupiah(order.admin_fee)} · kurir {formatRupiah(order.courier_earning)}</small></td>
-                <td>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    {order.payment_proof_url && <a className="payment-proof-link" href={order.payment_proof_url} target="_blank" rel="noreferrer">Bukti bayar</a>}
-                    {order.delivery_proof_url && <a className="payment-proof-link" href={order.delivery_proof_url} target="_blank" rel="noreferrer">Bukti antar</a>}
-                    {!order.payment_proof_url && !order.delivery_proof_url && '—'}
-                  </div>
-                </td>
-                <td>
-                  {order.status === 'pending' ? (
-                    availableCouriers.length ? (
-                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="courier-columns no-print">
+          <section className="panel">
+            <div className="section-heading">
+              <span className="section-icon"><Package size={20} /></span>
+              <div>
+                <h2>Daftar seluruh pesanan ({orders.length})</h2>
+                <p>Pantau status pengantaran dan tugaskan kurir secara manual bila diperlukan.</p>
+              </div>
+            </div>
+
+            <div className="nearby-order-list">
+              {orders.map((order) => {
+                const orderId = order.id || order.order_id;
+                const statusLower = String(order.status || order.order_status || '').toLowerCase();
+                return (
+                  <article key={orderId} className="nearby-order-card">
+                    <div className="activity-card-head">
+                      <div>
+                        <strong>{order.order_code || `CG-${String(orderId).padStart(6, '0')}`}</strong>
+                        <small style={{ display: 'block', color: '#475569' }}>
+                          Pelanggan: {order.customer_name} {order.courier_name ? `· Kurir: ${order.courier_name}` : ''}
+                        </small>
+                      </div>
+                      <StatusBadge status={statusLower} />
+                    </div>
+
+                    <p style={{ margin: '5px 0', fontSize: '0.88rem' }}>{order.item_description}</p>
+                    <small style={{ display: 'block', color: '#475569' }}>
+                      {order.pickup_address} → {order.dropoff_address || order.destination_address}
+                    </small>
+
+                    {statusLower === 'pending' && couriers.length > 0 && (
+                      <div style={{ display: 'flex', gap: '8px', marginTop: '8px', flexWrap: 'wrap' }}>
                         <select
-                          aria-label={`Pilih kurir untuk ${order.order_code}`}
-                          value={selectedCouriers[order.id] ?? String(availableCouriers[0].id)}
-                          disabled={savingId === `assign-${order.id}`}
-                          onChange={(event) => setSelectedCouriers((prev) => ({ ...prev, [order.id]: event.target.value }))}
+                          value={assignCourierByOrder[orderId] || ''}
+                          onChange={(e) => setAssignCourierByOrder((prev) => ({ ...prev, [orderId]: e.target.value }))}
                         >
-                          {availableCouriers.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}{c.rating != null ? ` (★ ${Number(c.rating).toFixed(1)})` : ''}
+                          <option value="">-- Pilih Kurir --</option>
+                          {couriers.map((c) => (
+                            <option key={c.courier_id || c.id} value={c.courier_id || c.id}>
+                              {c.full_name} ({c.availability_status})
                             </option>
                           ))}
                         </select>
                         <button
                           type="button"
-                          className="button-secondary compact"
-                          disabled={savingId === `assign-${order.id}`}
-                          onClick={() => assignCourierToOrder(order)}
+                          className="button-primary compact"
+                          disabled={busyAction || !assignCourierByOrder[orderId]}
+                          onClick={() => handleManualAssignCourier(orderId)}
                         >
-                          Tugaskan
+                          Tugaskan Kurir
                         </button>
                       </div>
-                    ) : <small>Tidak ada kurir tersedia</small>
-                  ) : '—'}
-                </td>
-              </tr>
-            ))}</tbody>
-          </table></div>
-        </section>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="panel">
+            <div className="section-heading">
+              <span className="section-icon"><MapPin size={20} /></span>
+              <div>
+                <h2>Peta sebaran kurir & zona layanan</h2>
+                <p>Visualisasi real-time koordinat kurir aktif di area UBB dan Pangkalpinang.</p>
+              </div>
+            </div>
+            <MapViewer
+              center={{ lat: -2.0705, lng: 106.0772 }}
+              couriers={mapCouriers}
+              zones={zones}
+              className="courier-map"
+            />
+          </section>
+        </div>
       )}
 
+      {/* =================================================================
+          TAB 3: VERIFIKASI PEMBAYARAN
+         ================================================================= */}
       {activeTab === 'payments' && (
-        <section className="panel admin-table-panel">
+        <section className="panel no-print">
           <div className="section-heading">
-            <span className="section-icon"><CircleDollarSign size={20} /></span>
-            <div><h2>Kelola pembayaran</h2><p>Perbarui status transaksi pembayaran.</p></div>
-          </div>
-          <div className="table-wrap"><table><thead><tr><th>Order</th><th>Pelanggan</th><th>Metode</th><th>Total / potongan</th><th>Status</th><th>Bukti</th><th>Aksi</th></tr></thead>
-            <tbody>{payments.map((payment) => <tr key={payment.id}><td>{payment.order_code}</td><td>{payment.customer_name}</td><td>{payment.method === 'transfer' ? 'Transfer Bank' : payment.method === 'e_wallet' ? 'E-Wallet' : payment.method}</td><td>{formatRupiah(payment.total_amount || payment.amount)}<small>Admin {formatRupiah(payment.admin_fee)} · kurir {formatRupiah(payment.courier_earning)}</small></td><td><StatusBadge status={payment.status.toUpperCase()} kind="payment" /></td><td>{payment.payment_proof_url ? <a className="payment-proof-link" href={payment.payment_proof_url} target="_blank" rel="noreferrer">Lihat foto</a> : '—'}</td><td><select aria-label={`Status pembayaran ${payment.order_code}`} value={payment.status} disabled={savingId === `payment-${payment.id}`} onChange={(event) => updatePayment(payment, event.target.value)}><option value="pending">Menunggu</option><option value="paid">Lunas</option><option value="cancelled">Dibatalkan</option></select></td></tr>)}</tbody>
-          </table></div>
-        </section>
-      )}
-
-      {activeTab === 'routes' && (
-        <section className="panel admin-table-panel">
-          <div className="section-heading">
-            <span className="section-icon"><PackageCheck size={20} /></span>
-            <div><h2>Kelola data rute</h2><p>Geometri berasal dari LINESTRING spasial, jarak tersimpan dalam km, durasi dalam detik.</p></div>
-          </div>
-          <div className="table-wrap"><table><thead><tr><th>Order / status</th><th>Geometri</th><th>Jarak (meter)</th><th>Durasi (detik)</th><th>Aksi</th></tr></thead>
-            <tbody>{routes.map((route) => <tr key={route.id}><td>{route.order_code}<small>{route.order_status}</small></td><td><code className="route-geometry">{route.route_path_wkt}</code></td><td><input type="number" min="0" value={routeEdits[route.id]?.distance_meters ?? ''} onChange={(event) => setRouteEdits((current) => ({ ...current, [route.id]: { ...current[route.id], distance_meters: event.target.value } }))} aria-label={`Jarak rute ${route.order_code} dalam meter`} /></td><td><input type="number" min="0" value={routeEdits[route.id]?.duration_seconds ?? ''} onChange={(event) => setRouteEdits((current) => ({ ...current, [route.id]: { ...current[route.id], duration_seconds: event.target.value } }))} aria-label={`Durasi rute ${route.order_code} dalam detik`} /></td><td><button className="button-secondary compact" disabled={savingId === `route-${route.id}`} onClick={() => saveRoute(route)}>Simpan</button></td></tr>)}</tbody>
-          </table></div>
-        </section>
-      )}
-
-      {activeTab === 'users' && (
-        <section className="panel admin-table-panel">
-          <div className="section-heading">
-            <span className="section-icon"><Users size={20} /></span>
-            <div><h2>Kelola akun pengguna</h2><p>Total {usersList.length} akun terdaftar di sistem.</p></div>
-          </div>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Nama</th>
-                  <th>Email & Telepon</th>
-                  <th>Peran</th>
-                  <th>Status Akun</th>
-                  <th>Terdaftar</th>
-                  <th>Aksi</th>
-                </tr>
-              </thead>
-              <tbody>
-                {usersList.map((item) => {
-                  const isActive = Boolean(item.is_active);
-                  const isSelf = item.id === user.id;
-                  return (
-                    <tr key={item.id}>
-                      <td><strong>{item.name}</strong><small>ID #{item.id}</small></td>
-                      <td>{item.email}<small>{item.phone || '—'}</small></td>
-                      <td>{roleLabels[item.role] || item.role}</td>
-                      <td>{isActive ? 'Aktif' : 'Nonaktif'}</td>
-                      <td>{item.created_at ? new Date(item.created_at).toLocaleDateString('id-ID') : '—'}</td>
-                      <td>
-                        {isSelf ? (
-                          <small>Akun Anda</small>
-                        ) : (
-                          <button
-                            type="button"
-                            className={isActive ? 'button-danger compact' : 'button-secondary compact'}
-                            disabled={savingId === `user-${item.id}`}
-                            onClick={() => toggleUserActive(item)}
-                          >
-                            {isActive ? <><UserX size={14} /> Nonaktifkan</> : <><UserCheck size={14} /> Aktifkan</>}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      {activeTab === 'ratings' && (
-        <section className="panel admin-table-panel">
-          <div className="section-heading">
-            <span className="section-icon"><Star size={20} /></span>
-            <div><h2>Moderasi ulasan & rating</h2><p>Total {ratingsList.length} ulasan pelanggan.</p></div>
-          </div>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Order</th>
-                  <th>Pelanggan</th>
-                  <th>Kurir</th>
-                  <th>Skor</th>
-                  <th>Ulasan</th>
-                  <th>Status</th>
-                  <th>Aksi</th>
-                </tr>
-              </thead>
-              <tbody>
-                {ratingsList.length ? ratingsList.map((rating) => {
-                  const visible = Boolean(rating.is_visible);
-                  return (
-                    <tr key={rating.id}>
-                      <td><strong>{rating.order_code}</strong><small>{rating.created_at ? new Date(rating.created_at).toLocaleDateString('id-ID') : ''}</small></td>
-                      <td>{rating.customer_name}</td>
-                      <td>{rating.courier_name || '—'}</td>
-                      <td><strong>★ {rating.score} / 5</strong></td>
-                      <td>{rating.comment || <small>Tanpa komentar</small>}</td>
-                      <td>{visible ? 'Ditampilkan' : 'Disembunyikan'}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className={visible ? 'button-secondary compact' : 'button-primary compact'}
-                          disabled={savingId === `rating-${rating.id}`}
-                          onClick={() => toggleRatingVisibility(rating)}
-                        >
-                          {visible ? <><EyeOff size={14} /> Sembunyikan</> : <><Eye size={14} /> Tampilkan</>}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                }) : (
-                  <tr>
-                    <td colSpan={7} style={{ textAlign: 'center' }}>Belum ada ulasan dari pelanggan.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      {activeTab === 'sales' && (
-        <section className="panel admin-table-panel">
-          <div className="section-heading">
-            <span className="section-icon"><BarChart3 size={20} /></span>
+            <span className="section-icon"><CreditCard size={20} /></span>
             <div>
-              <h2>Laporan Omzet & Penjualan CampusGo</h2>
-              <p>Dicetak pada {new Date().toLocaleString('id-ID')} · {salesSummary.paidCount} transaksi lunas</p>
+              <h2>Verifikasi pembayaran pelanggan ({payments.length})</h2>
+              <p>Periksa bukti transfer / e-wallet dan konfirmasi status pelunasan.</p>
             </div>
           </div>
 
-          <div className="admin-stats role-dashboard-stats" style={{ marginBottom: '16px' }}>
-            <article className="admin-stat-card">
-              <span className="admin-stat-title">Total Omzet Kotor (Lunas)</span>
-              <strong>{formatRupiah(salesSummary.grossOmzet)}</strong>
-            </article>
-            <article className="admin-stat-card">
-              <span className="admin-stat-title">Pendapatan Biaya Admin (10%)</span>
-              <strong>{formatRupiah(salesSummary.adminIncome)}</strong>
-            </article>
-            <article className="admin-stat-card">
-              <span className="admin-stat-title">Pendapatan Bersih Kurir</span>
-              <strong>{formatRupiah(salesSummary.courierIncome)}</strong>
-            </article>
+          {payments.length === 0 ? (
+            <div className="empty-note">Belum ada data pembayaran yang tercatat.</div>
+          ) : (
+            <div className="nearby-order-list">
+              {payments.map((pay) => {
+                const payId = pay.payment_id || pay.id;
+                const statusLower = String(pay.payment_status || '').toLowerCase();
+                return (
+                  <article key={payId} className="nearby-order-card">
+                    <div className="activity-card-head">
+                      <div>
+                        <strong>{pay.order_code} · {pay.customer_name}</strong>
+                        <small style={{ display: 'block', color: '#475569' }}>
+                          Metode: {String(pay.payment_method || '').toUpperCase()} · Nominal: {formatRupiah(pay.total_amount || pay.delivery_fee)}
+                        </small>
+                      </div>
+                      <StatusBadge status={statusLower} />
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
+                      {pay.payment_proof_url && (
+                        <a href={pay.payment_proof_url} target="_blank" rel="noreferrer" className="button-secondary compact">
+                          <ExternalLink size={13} /> Lihat Bukti Bayar
+                        </a>
+                      )}
+                      {statusLower !== 'paid' && (
+                        <button
+                          type="button"
+                          className="button-primary compact"
+                          disabled={busyAction}
+                          onClick={() => handleVerifyPayment(payId, 'PAID')}
+                        >
+                          <CheckCircle2 size={13} /> Tandai Lunas (PAID)
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* =================================================================
+          TAB 4: VERIFIKASI MITRA LAYANAN
+         ================================================================= */}
+      {activeTab === 'partners' && (
+        <section className="panel no-print">
+          <div className="section-heading">
+            <span className="section-icon"><Store size={20} /></span>
+            <div>
+              <h2>Verifikasi layanan mitra ({partners.length})</h2>
+              <p>Setujui atau tolak pendaftaran layanan mitra sebelum tampil di katalog pelanggan.</p>
+            </div>
           </div>
 
-          <div className="pricing-breakdown" style={{ marginBottom: '16px' }}>
-            <span>Ringkasan per Metode Pembayaran (Lunas)</span>
-            <small>Tunai: {formatRupiah(salesSummary.byMethod.cash)} · Transfer Bank: {formatRupiah(salesSummary.byMethod.transfer)} · E-Wallet: {formatRupiah(salesSummary.byMethod.e_wallet)}</small>
+          {partners.length === 0 ? (
+            <div className="empty-note">Belum ada layanan mitra terdaftar.</div>
+          ) : (
+            <div className="nearby-order-list">
+              {partners.map((partner) => {
+                const partnerId = partner.id;
+                const verStatus = String(partner.verification_status || 'pending').toLowerCase();
+                return (
+                  <article key={partnerId} className="nearby-order-card">
+                    <div className="activity-card-head">
+                      <div>
+                        <strong>{partner.service_name}</strong>
+                        <small style={{ display: 'block', color: '#475569' }}>
+                          Pengelola: {partner.partner_name} · Area: {partner.service_area}
+                        </small>
+                      </div>
+                      <StatusBadge status={verStatus} />
+                    </div>
+
+                    <p style={{ margin: '5px 0', fontSize: '0.88rem' }}>{partner.description || '—'}</p>
+
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
+                      {verStatus !== 'verified' && (
+                        <button
+                          type="button"
+                          className="button-primary compact"
+                          disabled={busyAction}
+                          onClick={() => handleVerifyPartner(partnerId, 'VERIFIED')}
+                        >
+                          <ShieldCheck size={13} /> Verifikasi Mitra
+                        </button>
+                      )}
+                      {verStatus !== 'rejected' && (
+                        <button
+                          type="button"
+                          className="button-secondary compact"
+                          disabled={busyAction}
+                          onClick={() => handleVerifyPartner(partnerId, 'REJECTED')}
+                        >
+                          <XCircle size={13} /> Tolak
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* =================================================================
+          TAB 5: MANAJEMEN PENGGUNA
+         ================================================================= */}
+      {activeTab === 'users' && (
+        <section className="panel no-print">
+          <div className="section-heading">
+            <span className="section-icon"><Users size={20} /></span>
+            <div>
+              <h2>Daftar pengguna terdaftar ({users.length})</h2>
+              <p>Kelola status aktif akun pelanggan, kurir, dan administrator.</p>
+            </div>
           </div>
 
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Kode Order</th>
-                  <th>Pelanggan</th>
-                  <th>Metode</th>
-                  <th>Omzet</th>
-                  <th>Biaya Admin</th>
-                  <th>Hak Kurir</th>
-                  <th>Tanggal Lunas</th>
-                </tr>
-              </thead>
-              <tbody>
-                {salesSummary.paidRows.length ? salesSummary.paidRows.map((row) => (
-                  <tr key={row.id}>
-                    <td><strong>{row.order_code}</strong></td>
-                    <td>{row.customer_name}</td>
-                    <td>{row.method === 'transfer' ? 'Transfer Bank' : row.method === 'e_wallet' ? 'E-Wallet' : 'Tunai'}</td>
-                    <td>{formatRupiah(row.total_amount ?? row.amount)}</td>
-                    <td>{formatRupiah(row.admin_fee)}</td>
-                    <td>{formatRupiah(row.courier_earning)}</td>
-                    <td>{row.paid_at ? new Date(row.paid_at).toLocaleString('id-ID') : new Date(row.created_at).toLocaleString('id-ID')}</td>
-                  </tr>
-                )) : (
-                  <tr>
-                    <td colSpan={7} style={{ textAlign: 'center' }}>Belum ada transaksi berstatus lunas.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+          <div className="nearby-order-list">
+            {users.map((user) => {
+              const uid = user.id || user.user_id;
+              return (
+                <article key={uid} className="nearby-order-card">
+                  <div className="activity-card-head">
+                    <div>
+                      <strong>{user.full_name}</strong>
+                      <small style={{ display: 'block', color: '#475569' }}>
+                        {user.email} · Peran: {String(user.role || '').toUpperCase()}
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className="button-secondary compact"
+                      disabled={busyAction}
+                      onClick={() => handleToggleUserActive(user)}
+                    >
+                      <Bike size={13} /> {user.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </section>
       )}

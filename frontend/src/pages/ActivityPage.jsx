@@ -289,12 +289,14 @@ export default function ActivityPage() {
                       </div>
                     </div>
 
-                    {order.has_rating && (
+                    {Boolean(order.has_rating) && (
                       <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed #cbd5e1', fontSize: '0.84rem' }}>
                         <span style={{ color: '#d97706', fontWeight: 700 }}>
                           Ulasan Anda: {renderStars(order.rating_score)} ({order.rating_score}/5)
                         </span>
-                        {order.rating_review && <p style={{ margin: '2px 0 0', color: '#334155' }}>“{order.rating_review}”</p>}
+                        {Boolean(order.rating_review) && (
+                          <p style={{ margin: '2px 0 0', color: '#334155' }}>“{order.rating_review}”</p>
+                        )}
                       </div>
                     )}
 

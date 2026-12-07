@@ -1,0 +1,268 @@
+.admin-report-toolbar {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.admin-report-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.admin-date-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #334155;
+}
+
+.admin-date-field input[type='date'] {
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  padding: 7px 10px;
+  font-size: 0.88rem;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.admin-preset-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* Kop Laporan (tampil rapi di layar & saat dicetak) */
+.print-report-sheet {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.print-letterhead {
+  border-bottom: 2px solid #0f172a;
+  padding-bottom: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.print-letterhead-brand h2 {
+  margin: 0;
+  font-size: 1.25rem;
+  color: #0f172a;
+  letter-spacing: -0.01em;
+}
+
+.print-letterhead-brand p {
+  margin: 3px 0 0;
+  font-size: 0.84rem;
+  color: #475569;
+}
+
+.print-letterhead-meta {
+  text-align: right;
+  font-size: 0.82rem;
+  color: #334155;
+  line-height: 1.45;
+}
+
+.print-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.print-summary-card {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.print-summary-card small {
+  display: block;
+  font-size: 0.78rem;
+  color: #475569;
+  font-weight: 600;
+}
+
+.print-summary-card strong {
+  display: block;
+  font-size: 1.15rem;
+  margin-top: 4px;
+  color: #0f172a;
+}
+
+.print-method-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.84rem;
+  color: #334155;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  padding: 9px 12px;
+}
+
+.print-table-wrapper {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.print-report-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.print-report-table th,
+.print-report-table td {
+  border: 1px solid #cbd5e1;
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.print-report-table th {
+  background-color: #f1f5f9;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.print-report-table td.num,
+.print-report-table th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.print-report-table tfoot td {
+  background-color: #f8fafc;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.print-signature-block {
+  display: none;
+}
+
+/* =========================================================
+   ATURAN CETAK BERSIH (@media print)
+   Menyembunyikan navbar, header, tab, dan tombol aksi;
+   hanya mencetak kop laporan, ringkasan, dan tabel omzet.
+   ========================================================= */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm 12mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* Sembunyikan seluruh elemen halaman di luar area laporan */
+  body * {
+    visibility: hidden !important;
+  }
+
+  nav,
+  header,
+  footer,
+  .navbar,
+  .no-print {
+    display: none !important;
+  }
+
+  /* Tampilkan hanya blok laporan omzet */
+  #printable-sales-report,
+  #printable-sales-report * {
+    visibility: visible !important;
+  }
+
+  #printable-sales-report {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+  }
+
+  .print-summary-grid {
+    grid-template-columns: repeat(4, 1fr) !important;
+    gap: 8px !important;
+  }
+
+  .print-summary-card {
+    padding: 8px 10px !important;
+    border: 1px solid #94a3b8 !important;
+    background: #ffffff !important;
+  }
+
+  .print-table-wrapper {
+    overflow: visible !important;
+  }
+
+  .print-report-table {
+    font-size: 9pt !important;
+  }
+
+  .print-report-table th,
+  .print-report-table td {
+    border: 1px solid #64748b !important;
+    padding: 6px 8px !important;
+  }
+
+  .print-report-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-signature-block {
+    display: flex !important;
+    justify-content: flex-end;
+    margin-top: 28px;
+    break-inside: avoid;
+  }
+
+  .print-signature-box {
+    width: 220px;
+    text-align: center;
+    font-size: 9pt;
+    color: #0f172a;
+  }
+
+  .print-signature-space {
+    height: 56px;
+  }
+}
