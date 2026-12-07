@@ -1,0 +1,439 @@
+.customer-order-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.customer-order-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
+  gap: 20px;
+  align-items: start;
+}
+
+@media (max-width: 1024px) {
+  .customer-order-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.customer-right-column {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.customer-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Form controls dengan border, tinggi, dan padding seragam */
+.co-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.co-label {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #334155;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.co-input,
+.co-select,
+.co-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background-color: #ffffff;
+  color: #0f172a;
+  font-size: 0.92rem;
+  line-height: 1.4;
+  padding: 10px 12px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.co-input:focus,
+.co-select:focus,
+.co-textarea:focus {
+  outline: none;
+  border-color: #0f766e;
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
+}
+
+.co-textarea {
+  resize: vertical;
+  min-height: 82px;
+}
+
+/* Kartu lokasi penjemputan & tujuan */
+.co-location-card {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.co-location-card.active-map-target {
+  border-color: #0f766e;
+  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.1);
+}
+
+.co-location-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.co-location-title {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: #0f172a;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.co-step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #0f766e;
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.co-zone-pill {
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+
+.co-zone-pill.valid {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.co-zone-pill.invalid {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+/* Baris pencarian alamat */
+.co-search-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.co-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 8px;
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.co-search-result-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.83rem;
+  line-height: 1.35;
+  color: #1e293b;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.co-search-result-item:hover {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+}
+
+.co-search-result-item svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: #0f766e;
+}
+
+/* Baris tombol cepat GPS / Profil / Peta */
+.co-action-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .co-action-bar {
+    grid-template-columns: 1fr;
+  }
+}
+
+.co-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.co-action-btn:hover {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+}
+
+.co-action-btn.active {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #ffffff;
+}
+
+/* Koordinat 2 kolom rapi */
+.co-coord-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.co-coord-grid .co-input {
+  padding: 8px 10px;
+  font-size: 0.86rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Pemisah & tombol tukar lokasi */
+.co-swap-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  margin: -4px 0;
+}
+
+/* Kartu detail mitra terpilih */
+.co-partner-detail-card {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 14px;
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.co-partner-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.co-verified-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #dcfce7;
+  color: #166534;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.co-partner-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+@media (max-width: 600px) {
+  .co-partner-metrics {
+    grid-template-columns: 1fr;
+  }
+}
+
+.co-metric-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.co-metric-label {
+  font-size: 0.75rem;
+  color: #64748b;
+}
+
+.co-metric-value {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.co-metric-value.rating {
+  color: #b45309;
+}
+
+.co-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.co-review-item {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  padding: 9px 11px;
+  font-size: 0.84rem;
+}
+
+/* Ringkasan ongkir */
+.co-quote-card {
+  background: #f0fdf4;
+  border: 1px solid #86efac;
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.co-quote-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .co-quote-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.co-quote-stat {
+  background: #ffffff;
+  border: 1px solid #bbf7d0;
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.co-quote-stat span {
+  font-size: 0.75rem;
+  color: #166534;
+}
+
+.co-quote-stat strong {
+  font-size: 0.98rem;
+  color: #14532d;
+}
+
+/* Banner pesanan berhasil */
+.co-success-banner {
+  background: #ecfdf5;
+  border: 1px solid #6ee7b7;
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.co-submit-btn {
+  width: 100%;
+  justify-content: center;
+  padding: 12px 16px;
+  font-size: 0.98rem;
+}
+
+/* Katalog mitra di kolom kanan */
+.co-partner-catalog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.co-partner-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.co-partner-card:hover {
+  border-color: #94a3b8;
+  background: #f8fafc;
+}
+
+.co-partner-card.selected {
+  border-color: #0f766e;
+  background: #f0fdfa;
+  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.12);
+}
+
+.co-partner-card-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed #e2e8f0;
+  font-size: 0.8rem;
+}

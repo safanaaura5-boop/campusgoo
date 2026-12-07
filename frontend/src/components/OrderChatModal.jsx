@@ -1,40 +1,70 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MessageSquare, Send, X } from 'lucide-react';
 import { apiRequest } from '../api.js';
-import { useAuth } from '../auth/AuthContext.jsx';
+import { markOrderChatRead } from '../utils/notifications.js';
 
-export default function OrderChatModal({ order, onClose }) {
-  const { user } = useAuth();
+export default function OrderChatModal({ order, currentUserId, onClose }) {
   const [messages, setMessages] = useState([]);
+  const [resolvedUserId, setResolvedUserId] = useState(currentUserId || null);
   const [text, setText] = useState('');
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const bottomRef = useRef(null);
 
-  const loadMessages = useCallback(async () => {
-    try {
-      const data = await apiRequest(`/orders/${order.id}/messages`);
-      setMessages(data.messages || []);
-      setError('');
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setLoading(false);
+  useEffect(() => {
+    if (currentUserId) {
+      setResolvedUserId(currentUserId);
+      return;
     }
-  }, [order.id]);
+    apiRequest('/auth/me')
+      .then((res) => {
+        if (res.user?.id) setResolvedUserId(res.user.id);
+      })
+      .catch(() => {});
+  }, [currentUserId]);
+
+  const fetchMessages = useCallback(async (silent = false) => {
+    if (!order?.id) return;
+    if (!silent) setLoading(true);
+    try {
+      const res = await apiRequest(`/orders/${order.id}/messages`);
+      const fetched = res.messages || [];
+      setMessages(fetched);
+      setError('');
+
+      if (resolvedUserId) {
+        const otherCount = fetched.filter((m) => Number(m.sender_id) !== Number(resolvedUserId)).length;
+        markOrderChatRead(
+          resolvedUserId,
+          order.id,
+          Math.max(otherCount, Number(order.other_messages_count || 0))
+        );
+      }
+    } catch (requestError) {
+      if (!silent) setError(requestError.message);
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, [order?.id, order?.other_messages_count, resolvedUserId]);
 
   useEffect(() => {
-    loadMessages();
-    const timer = window.setInterval(loadMessages, 3500);
-    return () => window.clearInterval(timer);
-  }, [loadMessages]);
+    if (resolvedUserId && order?.id) {
+      markOrderChatRead(resolvedUserId, order.id, Number(order.other_messages_count || 0));
+    }
+  }, [resolvedUserId, order?.id, order?.other_messages_count]);
+
+  useEffect(() => {
+    fetchMessages(false);
+    const interval = setInterval(() => fetchMessages(true), 3000);
+    return () => clearInterval(interval);
+  }, [fetchMessages]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
-  const sendMessage = async (event) => {
+  const handleSend = async (event) => {
     event.preventDefault();
     const trimmed = text.trim();
     if (!trimmed || sending) return;
@@ -42,11 +72,13 @@ export default function OrderChatModal({ order, onClose }) {
     setSending(true);
     setError('');
     try {
-      const { message } = await apiRequest(`/orders/${order.id}/messages`, {
+      const res = await apiRequest(`/orders/${order.id}/messages`, {
         method: 'POST',
         body: JSON.stringify({ message_text: trimmed })
       });
-      setMessages((prev) => [...prev, message]);
+      if (res.message) {
+        setMessages((prev) => [...prev, res.message]);
+      }
       setText('');
     } catch (requestError) {
       setError(requestError.message);
@@ -55,63 +87,152 @@ export default function OrderChatModal({ order, onClose }) {
     }
   };
 
-  const partnerLabel = user.role === 'courier'
-    ? `Pelanggan: ${order.customer_name || 'Customer'}`
-    : `Kurir: ${order.courier_name || 'Menunggu kurir'}`;
+  if (!order) return null;
+
+  const isCancelled = String(order.status || '').toLowerCase() === 'cancelled';
 
   return (
-    <div className="chat-modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
-      <div className="chat-modal-card" onClick={(event) => event.stopPropagation()}>
-        <div className="chat-modal-header">
-          <div className="chat-modal-title">
-            <MessageSquare size={18} />
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        backgroundColor: 'rgba(15, 23, 42, 0.55)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '16px',
+        zIndex: 1200
+      }}
+      onClick={onClose}
+    >
+      <div
+        style={{
+          width: '100%',
+          maxWidth: '480px',
+          backgroundColor: '#ffffff',
+          borderRadius: '16px',
+          boxShadow: '0 20px 45px rgba(15, 23, 42, 0.25)',
+          display: 'flex',
+          flexDirection: 'column',
+          maxHeight: '85vh',
+          overflow: 'hidden'
+        }}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div
+          style={{
+            padding: '14px 16px',
+            borderBottom: '1px solid #e2e8f0',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '10px',
+            backgroundColor: '#f8fafc'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <MessageSquare size={18} color="#0f766e" />
             <div>
-              <strong>Chat Pesanan {order.order_code}</strong>
-              <small>{partnerLabel}</small>
+              <strong style={{ display: 'block', fontSize: '0.96rem', color: '#0f172a' }}>
+                Obrolan Pesanan {order.order_code}
+              </strong>
+              <small style={{ color: '#64748b' }}>
+                {order.courier_name ? `Kurir: ${order.courier_name}` : 'Menunggu kurir'} · {order.customer_name || 'Pelanggan'}
+              </small>
             </div>
           </div>
-          <button type="button" className="button-secondary compact" onClick={onClose} aria-label="Tutup chat">
+          <button type="button" className="button-secondary compact" onClick={onClose} aria-label="Tutup obrolan">
             <X size={16} />
           </button>
         </div>
 
-        <div className="chat-modal-body">
-          {loading && <p className="chat-empty">Memuat percakapan…</p>}
-          {!loading && messages.length === 0 && (
-            <p className="chat-empty">Belum ada pesan. Kirim pesan untuk berkoordinasi titik jemput atau pengantaran.</p>
-          )}
-          {messages.map((msg) => {
-            const isMine = Number(msg.sender_id) === Number(user.id);
-            return (
-              <div key={msg.id} className={`chat-bubble-row ${isMine ? 'mine' : 'theirs'}`}>
-                <div className={`chat-bubble ${isMine ? 'mine' : 'theirs'}`}>
-                  <span className="chat-sender">{isMine ? 'Anda' : msg.sender_name}</span>
-                  <p>{msg.message_text}</p>
-                  <time>{new Date(msg.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}</time>
+        <div
+          style={{
+            flex: 1,
+            overflowY: 'auto',
+            padding: '14px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+            backgroundColor: '#f1f5f9',
+            minHeight: '260px'
+          }}
+        >
+          {loading ? (
+            <div style={{ textAlign: 'center', color: '#64748b', padding: '24px 0' }}>Memuat riwayat pesan…</div>
+          ) : messages.length === 0 ? (
+            <div style={{ textAlign: 'center', color: '#64748b', padding: '28px 12px', fontSize: '0.88rem' }}>
+              Belum ada pesan pada pesanan ini. Mulai kirim pesan untuk koordinasi penjemputan atau pengantaran.
+            </div>
+          ) : (
+            messages.map((msg) => {
+              const isMine = resolvedUserId && Number(msg.sender_id) === Number(resolvedUserId);
+              return (
+                <div
+                  key={msg.id}
+                  style={{
+                    alignSelf: isMine ? 'flex-end' : 'flex-start',
+                    maxWidth: '80%',
+                    backgroundColor: isMine ? '#0f766e' : '#ffffff',
+                    color: isMine ? '#ffffff' : '#0f172a',
+                    border: isMine ? 'none' : '1px solid #e2e8f0',
+                    borderRadius: '12px',
+                    padding: '9px 12px',
+                    boxShadow: '0 1px 2px rgba(15, 23, 42, 0.06)'
+                  }}
+                >
+                  <div style={{ fontSize: '0.73rem', opacity: 0.82, marginBottom: '3px', fontWeight: 600 }}>
+                    {isMine ? 'Anda' : `${msg.sender_name} (${msg.sender_role})`}
+                  </div>
+                  <div style={{ fontSize: '0.9rem', lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                    {msg.message_text}
+                  </div>
+                  <div style={{ fontSize: '0.68rem', opacity: 0.72, textAlign: 'right', marginTop: '4px' }}>
+                    {msg.created_at ? new Date(msg.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : ''}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })
+          )}
           <div ref={bottomRef} />
         </div>
 
-        {error && <div className="notice error" style={{ margin: '0 14px 8px' }}>{error}</div>}
+        {error && (
+          <div style={{ padding: '8px 14px', backgroundColor: '#fee2e2', color: '#991b1b', fontSize: '0.82rem' }}>
+            {error}
+          </div>
+        )}
 
-        <form className="chat-modal-form" onSubmit={sendMessage}>
+        <form
+          onSubmit={handleSend}
+          style={{
+            padding: '10px 12px',
+            borderTop: '1px solid #e2e8f0',
+            display: 'flex',
+            gap: '8px',
+            backgroundColor: '#ffffff'
+          }}
+        >
           <input
             type="text"
             value={text}
+            disabled={isCancelled || sending}
             onChange={(event) => setText(event.target.value)}
-            placeholder={order.status === 'cancelled' ? 'Pesanan dibatalkan' : 'Tulis pesan…'}
-            maxLength={1000}
-            disabled={sending || order.status === 'cancelled'}
+            placeholder={isCancelled ? 'Pesanan dibatalkan' : 'Tulis pesan untuk koordinasi…'}
+            style={{
+              flex: 1,
+              border: '1px solid #cbd5e1',
+              borderRadius: '10px',
+              padding: '9px 12px',
+              fontSize: '0.9rem'
+            }}
           />
           <button
             type="submit"
             className="button-primary compact"
-            disabled={sending || !text.trim() || order.status === 'cancelled'}
+            disabled={isCancelled || sending || !text.trim()}
           >
-            <Send size={15} /> Kirim
+            <Send size={14} /> Kirim
           </button>
         </form>
       </div>

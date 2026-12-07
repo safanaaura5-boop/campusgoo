@@ -1,459 +1,912 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
   Bike,
-  Camera,
-  CircleDollarSign,
-  LocateFixed,
+  CheckCircle2,
+  Crosshair,
+  DollarSign,
+  ExternalLink,
+  History,
   MapPin,
-  MessageSquare,
-  PackageCheck,
+  Navigation,
+  Package,
+  Phone,
+  Power,
   RefreshCw,
-  Route,
-  Save,
+  ShieldCheck,
   Star,
-  Store
+  Store,
+  Upload,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 import { apiRequest } from '../api.js';
-import { useAuth } from '../auth/AuthContext.jsx';
+import ChatButtonWithBadge from '../components/ChatButtonWithBadge.jsx';
 import MapViewer from '../components/MapViewer.jsx';
 import OrderChatModal from '../components/OrderChatModal.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
-import { availabilityLabels, formatRupiah } from '../utils/formatters.js';
+import { formatRupiah } from '../utils/formatters.js';
+import {
+  getUnreadChatCount,
+  isSoundEnabled,
+  playChatMessagePop,
+  playNewOrderChime,
+  setSoundEnabled,
+  unlockAudioContext
+} from '../utils/notifications.js';
 
-const activeStatuses = ['accepted', 'assigned', 'picked_up'];
-const verificationLabels = {
-  pending: 'Menunggu Verifikasi Admin',
-  approved: 'Terverifikasi (Aktif)',
-  rejected: 'Ditolak Admin'
-};
+function formatDistanceLabel(meters) {
+  if (meters == null || !Number.isFinite(Number(meters))) return '—';
+  const value = Number(meters);
+  if (value < 1000) return `${Math.round(value)} m`;
+  return `${(value / 1000).toFixed(2)} km`;
+}
 
-const routeCollection = (order) => ({
-  type: 'FeatureCollection',
-  features: order?.route_geometry ? [{
-    type: 'Feature',
-    geometry: order.route_geometry,
-    properties: { order_code: order.order_code, order_status: order.status }
-  }] : []
-});
+function renderStars(score) {
+  const rounded = Math.max(0, Math.min(5, Math.round(Number(score || 0))));
+  return `${'★'.repeat(rounded)}${'☆'.repeat(5 - rounded)}`;
+}
 
 export default function CourierDashboardPage() {
-  const { user } = useAuth();
+  const [currentUserId, setCurrentUserId] = useState(null);
   const [courier, setCourier] = useState(null);
-  const [partnerService, setPartnerService] = useState(null);
-  const [serviceForm, setServiceForm] = useState({
-    service_name: '',
-    service_area: '',
-    description: ''
-  });
-  const serviceInitializedRef = useRef(false);
   const [orders, setOrders] = useState([]);
-  const [incoming, setIncoming] = useState([]);
+  const [nearbyOrders, setNearbyOrders] = useState([]);
+  const [ratings, setRatings] = useState([]);
   const [zones, setZones] = useState(null);
-  const [selectedId, setSelectedId] = useState(null);
+
+  const [activeTab, setActiveTab] = useState('operations');
+  const [radiusKm, setRadiusKm] = useState(10);
+  const [selectedNearbyOrderId, setSelectedNearbyOrderId] = useState(null);
+  const [mapClickMode, setMapClickMode] = useState('courier_location');
+
+  const [deliveryProofFiles, setDeliveryProofFiles] = useState({});
   const [chatOrder, setChatOrder] = useState(null);
-  const [deliveryProofs, setDeliveryProofs] = useState({});
-  const [proofPreviews, setProofPreviews] = useState({});
-  const previewsRef = useRef({});
+
+  const [partnerService, setPartnerService] = useState(null);
+  const [serviceName, setServiceName] = useState('');
+  const [serviceArea, setServiceArea] = useState('');
+  const [serviceDescription, setServiceDescription] = useState('');
+  const [serviceLat, setServiceLat] = useState(-2.0705);
+  const [serviceLng, setServiceLng] = useState(106.0772);
+  const [savingPartner, setSavingPartner] = useState(false);
+
+  const [soundActive, setSoundActive] = useState(() => isSoundEnabled());
+  const [newOrderAlert, setNewOrderAlert] = useState(null);
+
+  const knownNearbyIdsRef = useRef(null);
+  const prevUnreadMapRef = useRef(new Map());
+
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [savingService, setSavingService] = useState(false);
-  const [locating, setLocating] = useState(false);
+  const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
   useEffect(() => {
-    previewsRef.current = proofPreviews;
-  }, [proofPreviews]);
-
-  useEffect(() => () => {
-    Object.values(previewsRef.current).forEach((url) => {
-      if (url) URL.revokeObjectURL(url);
-    });
+    const handleFirstGesture = () => unlockAudioContext();
+    window.addEventListener('pointerdown', handleFirstGesture, { once: true });
+    return () => window.removeEventListener('pointerdown', handleFirstGesture);
   }, []);
 
-  const load = useCallback(async () => {
-    const [courierResult, orderResult, nearbyResult, serviceResult] = await Promise.all([
-      apiRequest('/couriers/me'),
-      apiRequest('/orders'),
-      apiRequest('/couriers/orders/nearby?radius_km=5'),
-      apiRequest('/partner/services/me').catch(() => ({ service: null }))
-    ]);
-    setCourier(courierResult.courier);
-    setOrders(orderResult.orders);
-    setIncoming(nearbyResult.orders);
-    setPartnerService(serviceResult.service);
-    if (serviceResult.service && !serviceInitializedRef.current) {
-      serviceInitializedRef.current = true;
-      setServiceForm({
-        service_name: serviceResult.service.service_name || '',
-        service_area: serviceResult.service.service_area || '',
-        description: serviceResult.service.description || ''
-      });
-    }
-  }, []);
+  const loadDashboardData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const [meRes, courierRes, ordersRes, nearbyRes, ratingsRes, partnerRes, zonesRes] = await Promise.all([
+        apiRequest('/auth/me').catch(() => ({ user: null })),
+        apiRequest('/couriers/me'),
+        apiRequest('/orders'),
+        apiRequest(`/couriers/orders/nearby?radius_km=${radiusKm}`),
+        apiRequest('/couriers/ratings').catch(() => ({ ratings: [] })),
+        apiRequest('/partner/services/me').catch(() => ({ service: null })),
+        apiRequest('/spatial/zones').catch(() => ({ zones: null }))
+      ]);
 
-  useEffect(() => {
-    let active = true;
-    let timer;
-    const poll = async () => {
-      try {
-        await load();
-        if (active) setError('');
-      } catch (requestError) {
-        if (active) setError(requestError.message);
-      } finally {
-        if (active) {
-          setLoading(false);
-          timer = window.setTimeout(poll, 5000);
-        }
+      if (meRes.user?.id) setCurrentUserId(meRes.user.id);
+      setCourier(courierRes.courier || null);
+      setOrders(ordersRes.orders || []);
+      setNearbyOrders(nearbyRes.orders || []);
+      setRatings(ratingsRes.ratings || []);
+      setZones(zonesRes.zones || null);
+
+      if (partnerRes.service && !silent) {
+        setPartnerService(partnerRes.service);
+        setServiceName(partnerRes.service.service_name || '');
+        setServiceArea(partnerRes.service.service_area || '');
+        setServiceDescription(partnerRes.service.description || '');
+        if (partnerRes.service.location_lat != null) setServiceLat(Number(partnerRes.service.location_lat));
+        if (partnerRes.service.location_lng != null) setServiceLng(Number(partnerRes.service.location_lng));
+      } else if (partnerRes.service) {
+        setPartnerService(partnerRes.service);
       }
-    };
-    poll();
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [load]);
+      if (!silent) setError('');
+    } catch (requestError) {
+      if (!silent) setError(requestError.message);
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, [radiusKm]);
 
   useEffect(() => {
-    let active = true;
-    apiRequest('/spatial/zones')
-      .then(({ zones: zoneFeatures }) => { if (active) setZones(zoneFeatures); })
-      .catch((requestError) => { if (active) setError(requestError.message); });
-    return () => { active = false; };
-  }, []);
+    loadDashboardData(false);
+    const interval = setInterval(() => loadDashboardData(true), 5000);
+    return () => clearInterval(interval);
+  }, [loadDashboardData]);
 
-  const activeOrders = orders.filter((order) => activeStatuses.includes(order.status));
-  const selectedOrder = orders.find((order) => order.id === selectedId)
-    || activeOrders[0]
-    || null;
-  const location = courier ? { lat: Number(courier.location_lat), lng: Number(courier.location_lng) } : null;
-  const courierMarker = location ? [{
-    courier_id: courier.id,
-    full_name: `${user.name} · posisi kurir`,
-    current_location: location,
-    vehicle_type: 'MOTORCYCLE'
-  }] : [];
-  const deliveredCount = orders.filter((order) => ['completed', 'delivered'].includes(order.status)).length;
-  const completedDeliveries = Number(courier?.completed_deliveries ?? deliveredCount);
-  const courierEarnings = Number(courier?.total_earnings || 0);
-  const courierRating = courier?.rating != null ? `${Number(courier.rating).toFixed(1)} / 5,0` : 'Belum ada';
-  const route = useMemo(() => routeCollection(selectedOrder), [selectedOrder]);
+  useEffect(() => {
+    if (!Array.isArray(nearbyOrders)) return;
+    const currentIds = new Set(nearbyOrders.map((item) => item.id));
 
-  const perform = async (operation, successMessage) => {
-    setBusy(true);
-    setError('');
-    setMessage('');
-    try {
-      await operation();
-      await load();
-      setMessage(successMessage);
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const changeAvailability = () => {
-    if (!courier) return;
-    const next = courier.availability_status === 'AVAILABLE' ? 'OFFLINE' : 'AVAILABLE';
-    perform(
-      () => apiRequest('/couriers/availability', { method: 'PATCH', body: JSON.stringify({ availability_status: next }) }),
-      `Status ketersediaan: ${availabilityLabels[next]}.`
-    );
-  };
-
-  const updateLocation = (point) => perform(
-    () => apiRequest('/couriers/location', { method: 'PATCH', body: JSON.stringify(point) }),
-    'Titik posisi kurir berhasil diperbarui.'
-  );
-
-  const useGps = () => {
-    setError('');
-    if (!navigator.geolocation) {
-      setError('Browser ini tidak mendukung akses GPS. Klik peta untuk memilih titik.');
+    if (knownNearbyIdsRef.current === null) {
+      knownNearbyIdsRef.current = currentIds;
       return;
     }
-    setLocating(true);
-    navigator.geolocation.getCurrentPosition(
-      ({ coords }) => {
-        setLocating(false);
-        updateLocation({ lat: coords.latitude, lng: coords.longitude });
-      },
-      (geoError) => {
-        setLocating(false);
-        setError(geoError.code === geoError.PERMISSION_DENIED
-          ? 'Izin GPS ditolak. Pilih lokasi secara manual dengan klik pada peta.'
-          : `Lokasi GPS tidak dapat dibaca: ${geoError.message}`);
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
-  };
 
-  const acceptOrder = (order) => {
-    setSelectedId(order.id);
-    perform(
-      () => apiRequest(`/orders/${order.id}/accept`, { method: 'POST' }),
-      `Pesanan ${order.order_code} diterima.`
-    );
-  };
+    const freshlyArrived = nearbyOrders.filter((item) => !knownNearbyIdsRef.current.has(item.id));
+    knownNearbyIdsRef.current = currentIds;
 
-  const updateStatus = (order, status, label) => perform(
-    () => apiRequest(`/orders/${order.id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
-    label
-  );
-
-  const savePartnerService = async (event, syncWithCourierLocation = false) => {
-    if (event) event.preventDefault();
-    setSavingService(true);
-    setError('');
-    setMessage('');
-    try {
-      const payload = {
-        service_name: serviceForm.service_name,
-        service_area: serviceForm.service_area,
-        description: serviceForm.description,
-        ...(syncWithCourierLocation && location
-          ? { location_lat: location.lat, location_lng: location.lng }
-          : {})
-      };
-      const result = await apiRequest('/partner/services/me', {
-        method: 'PATCH',
-        body: JSON.stringify(payload)
-      });
-      setPartnerService(result.service);
-      setServiceForm({
-        service_name: result.service.service_name || '',
-        service_area: result.service.service_area || '',
-        description: result.service.description || ''
-      });
-      setMessage(
-        syncWithCourierLocation
-          ? 'Profil dan titik lokasi layanan mitra berhasil disamakan dengan posisi kurir.'
-          : 'Profil layanan mitra berhasil diperbarui.'
+    if (freshlyArrived.length > 0) {
+      playNewOrderChime();
+      const latest = freshlyArrived[0];
+      setNewOrderAlert(
+        freshlyArrived.length === 1
+          ? `Pesanan baru ${latest.order_code} masuk di radius Anda (${latest.pickup_address})!`
+          : `${freshlyArrived.length} pesanan baru masuk ke radius pencarian Anda!`
       );
+    }
+  }, [nearbyOrders]);
+
+  useEffect(() => {
+    if (!currentUserId || !orders.length) return;
+    let hasNewReply = false;
+    const nextMap = new Map();
+
+    for (const item of orders) {
+      const unread = getUnreadChatCount(currentUserId, item);
+      nextMap.set(item.id, unread);
+      const prevUnread = prevUnreadMapRef.current.get(item.id) ?? 0;
+      const isModalOpenForOrder = chatOrder && Number(chatOrder.id) === Number(item.id);
+      if (unread > prevUnread && !isModalOpenForOrder) {
+        hasNewReply = true;
+      }
+    }
+
+    prevUnreadMapRef.current = nextMap;
+    if (hasNewReply) {
+      playChatMessagePop();
+    }
+  }, [orders, currentUserId, chatOrder]);
+
+  const activeOrders = useMemo(
+    () => orders.filter((item) => ['accepted', 'assigned', 'picked_up'].includes(String(item.status || '').toLowerCase())),
+    [orders]
+  );
+
+  const historyOrders = useMemo(
+    () => orders.filter((item) => ['delivered', 'completed', 'cancelled'].includes(String(item.status || '').toLowerCase())),
+    [orders]
+  );
+
+  const focusedOrder = useMemo(() => {
+    if (activeOrders[0]) return activeOrders[0];
+    if (selectedNearbyOrderId) {
+      return nearbyOrders.find((item) => Number(item.id) === Number(selectedNearbyOrderId)) || nearbyOrders[0] || null;
+    }
+    return nearbyOrders[0] || null;
+  }, [activeOrders, nearbyOrders, selectedNearbyOrderId]);
+
+  const courierPoint = useMemo(() => {
+    if (!courier || courier.location_lat == null || courier.location_lng == null) {
+      return { lat: -2.0705, lng: 106.0772 };
+    }
+    return { lat: Number(courier.location_lat), lng: Number(courier.location_lng) };
+  }, [courier]);
+
+  const mapCouriers = useMemo(() => ([{
+    courier_id: courier?.id || 'me',
+    full_name: 'Posisi Anda (Kurir)',
+    current_location: courierPoint,
+    vehicle_type: 'MOTORCYCLE',
+    marker_type: 'courier'
+  }]), [courier?.id, courierPoint]);
+
+  const mapRoutes = useMemo(() => ({
+    type: 'FeatureCollection',
+    features: focusedOrder?.route_geometry
+      ? [{ type: 'Feature', geometry: focusedOrder.route_geometry, properties: {} }]
+      : []
+  }), [focusedOrder]);
+
+  const handleToggleAvailability = async () => {
+    if (!courier || busyAction) return;
+    const nextStatus = courier.availability_status === 'AVAILABLE' ? 'OFFLINE' : 'AVAILABLE';
+    setBusyAction(true);
+    setError('');
+    try {
+      const res = await apiRequest('/couriers/availability', {
+        method: 'PATCH',
+        body: JSON.stringify({ availability_status: nextStatus })
+      });
+      setMessage(res.message || 'Status ketersediaan diperbarui.');
+      await loadDashboardData(true);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
-      setSavingService(false);
+      setBusyAction(false);
     }
   };
 
-  const handleDeliveryProofChange = (orderId, file) => {
-    if (!file) {
-      setDeliveryProofs((prev) => {
-        const next = { ...prev };
-        delete next[orderId];
-        return next;
-      });
-      setProofPreviews((prev) => {
-        if (prev[orderId]) URL.revokeObjectURL(prev[orderId]);
-        const next = { ...prev };
-        delete next[orderId];
-        return next;
-      });
-      return;
-    }
-    if (!['image/jpeg', 'image/png'].includes(file.type) || file.size > 5 * 1024 * 1024) {
-      setError('Bukti pengantaran harus berupa gambar JPG atau PNG dengan ukuran maksimal 5 MB.');
-      return;
-    }
+  const updateCourierCoordinates = async (lat, lng, successText = 'Lokasi kurir diperbarui.') => {
+    setBusyAction(true);
     setError('');
-    setDeliveryProofs((prev) => ({ ...prev, [orderId]: file }));
-    setProofPreviews((prev) => {
-      if (prev[orderId]) URL.revokeObjectURL(prev[orderId]);
-      return { ...prev, [orderId]: URL.createObjectURL(file) };
-    });
+    try {
+      await apiRequest('/couriers/location', {
+        method: 'PATCH',
+        body: JSON.stringify({ lat: Number(lat), lng: Number(lng) })
+      });
+      setMessage(successText);
+      await loadDashboardData(true);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusyAction(false);
+    }
   };
 
-  const completeDelivery = async (order) => {
-    const proofFile = deliveryProofs[order.id];
-    if (!proofFile) {
-      setError('Unggah foto bukti barang sudah diantar (JPG/PNG) terlebih dahulu.');
+  const handleUseGpsLocation = () => {
+    if (!navigator.geolocation) {
+      setError('Browser tidak mendukung GPS. Klik titik lokasi Anda pada peta.');
       return;
     }
-    const formData = new FormData();
-    formData.append('status', 'completed');
-    formData.append('delivery_proof', proofFile);
-
-    await perform(async () => {
-      await apiRequest(`/orders/${order.id}/status`, { method: 'PATCH', body: formData });
-      setDeliveryProofs((prev) => {
-        const next = { ...prev };
-        delete next[order.id];
-        return next;
-      });
-      setProofPreviews((prev) => {
-        if (prev[order.id]) URL.revokeObjectURL(prev[order.id]);
-        const next = { ...prev };
-        delete next[order.id];
-        return next;
-      });
-    }, 'Pengantaran selesai. Bukti pengantaran tersimpan dan status kurir kembali tersedia.');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        updateCourierCoordinates(lat, lng, `Lokasi kurir diperbarui ke koordinat GPS (${lat}, ${lng}).`);
+      },
+      () => setError('Gagal membaca GPS perangkat. Pastikan izin lokasi aktif atau klik titik di peta.'),
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
   };
 
-  if (loading) return <div className="app-loading">Memuat dashboard kurir…</div>;
+  const handleMapClick = (coordsOrLat, maybeLng) => {
+    const lat = typeof coordsOrLat === 'object' ? coordsOrLat?.lat : coordsOrLat;
+    const lng = typeof coordsOrLat === 'object' ? coordsOrLat?.lng : maybeLng;
+    if (lat == null || lng == null) return;
+    const formattedLat = Number(lat).toFixed(6);
+    const formattedLng = Number(lng).toFixed(6);
+
+    if (mapClickMode === 'partner_service') {
+      setServiceLat(Number(formattedLat));
+      setServiceLng(Number(formattedLng));
+      setMessage(`Titik pangkalan layanan mitra diatur ke (${formattedLat}, ${formattedLng}). Klik Simpan Profil Mitra.`);
+      return;
+    }
+    updateCourierCoordinates(formattedLat, formattedLng, `Posisi kurir diperbarui ke (${formattedLat}, ${formattedLng}).`);
+  };
+
+  const handleAcceptOrder = async (orderId) => {
+    if (busyAction) return;
+    unlockAudioContext();
+    setBusyAction(true);
+    setError('');
+    try {
+      const res = await apiRequest(`/orders/${orderId}/accept`, { method: 'POST' });
+      setMessage(res.message || 'Pesanan berhasil diterima.');
+      setNewOrderAlert(null);
+      await loadDashboardData(true);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleUpdateOrderStatus = async (orderId, nextStatus) => {
+    if (busyAction) return;
+    const proofFile = deliveryProofFiles[orderId];
+    if (nextStatus === 'delivered' && !proofFile) {
+      setError('Unggah foto bukti pengantaran (JPG/PNG) terlebih dahulu sebelum menyelesaikan pesanan.');
+      return;
+    }
+
+    setBusyAction(true);
+    setError('');
+    try {
+      const formData = new FormData();
+      formData.append('status', nextStatus);
+      if (proofFile) {
+        formData.append('delivery_proof', proofFile);
+      }
+
+      const res = await apiRequest(`/orders/${orderId}/status`, {
+        method: 'PATCH',
+        body: formData
+      });
+      setMessage(res.message || 'Status pengantaran diperbarui.');
+      setDeliveryProofFiles((prev) => {
+        const copy = { ...prev };
+        delete copy[orderId];
+        return copy;
+      });
+      await loadDashboardData(true);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleSavePartnerService = async (event) => {
+    event.preventDefault();
+    if (!serviceName.trim() || !serviceArea.trim()) {
+      setError('Nama layanan dan area cakupan mitra wajib diisi.');
+      return;
+    }
+    setSavingPartner(true);
+    setError('');
+    try {
+      const res = await apiRequest('/partner/services/me', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          service_name: serviceName.trim(),
+          description: serviceDescription.trim(),
+          service_area: serviceArea.trim(),
+          location_lat: Number(serviceLat),
+          location_lng: Number(serviceLng)
+        })
+      });
+      setPartnerService(res.service);
+      setMessage('Profil & deskripsi layanan mitra berhasil disimpan.');
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSavingPartner(false);
+    }
+  };
+
+  if (loading) return <div className="app-loading">Memuat dashboard kurir & mitra…</div>;
+
+  const isAvailable = courier?.availability_status === 'AVAILABLE';
+  const isBusy = courier?.availability_status === 'BUSY';
+
   return (
     <div className="page-stack">
       <div className="page-title-row">
-        <div><span className="eyebrow">Area kurir</span><h1>Dashboard pengantaran</h1><p>Pesanan terdekat dihitung berdasarkan posisi tersimpan dalam radius 5 km.</p></div>
-        <button type="button" className="button-secondary" onClick={() => load().catch((requestError) => setError(requestError.message))}><RefreshCw size={15} /> Perbarui data</button>
+        <div>
+          <span className="eyebrow">Dashboard Kurir & Mitra</span>
+          <h1>Operasional pengantaran kampus</h1>
+          <p>Kelola status ketersediaan, terima pesanan dalam radius pencarian, dan koordinasi langsung dengan pelanggan.</p>
+        </div>
+
+        <div className="activity-header-actions" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="button-secondary compact"
+            onClick={() => {
+              const next = !soundActive;
+              setSoundActive(next);
+              setSoundEnabled(next);
+              if (next) playNewOrderChime();
+            }}
+          >
+            {soundActive ? <Volume2 size={14} /> : <VolumeX size={14} />}
+            {soundActive ? 'Suara Notifikasi Aktif' : 'Suara Dibisukan'}
+          </button>
+
+          <button
+            type="button"
+            className="button-secondary compact"
+            onClick={() => loadDashboardData(false)}
+          >
+            <RefreshCw size={14} /> Segarkan
+          </button>
+
+          <button
+            type="button"
+            className={isAvailable ? 'button-secondary compact' : 'button-primary compact'}
+            disabled={busyAction || isBusy}
+            onClick={handleToggleAvailability}
+          >
+            <Power size={14} />
+            {isBusy ? 'Sedang Mengantar' : isAvailable ? 'Set Offline' : 'Aktifkan Siap Antar'}
+          </button>
+        </div>
       </div>
+
       {error && <div className="notice error" role="alert">{error}</div>}
       {message && <div className="notice" role="status">{message}</div>}
-      <section className="courier-summary-grid">
-        <article className="panel courier-status-card">
-          <div className={`availability-light ${(activeOrders.length ? 'busy' : courier?.availability_status?.toLowerCase())}`} />
-          <div><span>Status kurir</span><strong>{activeOrders.length ? availabilityLabels.BUSY : availabilityLabels[courier?.availability_status]}</strong><small>{activeOrders.length ? 'Selesaikan order aktif untuk mengubah status.' : 'Atur apakah Anda menerima pesanan baru.'}</small></div>
-          <button type="button" className={`button-primary ${courier?.availability_status === 'AVAILABLE' ? 'button-secondary' : ''}`} onClick={changeAvailability} disabled={busy || activeOrders.length > 0}>{courier?.availability_status === 'AVAILABLE' ? 'Jadi offline' : 'Aktif menerima order'}</button>
-        </article>
-        <article className="panel courier-quick-stat"><span><Route size={19} /> Pesanan aktif</span><strong>{Number(courier?.active_orders ?? activeOrders.length)}</strong></article>
-        <article className="panel courier-quick-stat"><span><PackageCheck size={19} /> Selesai diantar</span><strong>{completedDeliveries}</strong></article>
-        <article className="panel courier-quick-stat"><span><Star size={19} /> Rating kurir</span><strong>{courierRating}</strong><small>Rata-rata penilaian pelanggan.</small></article>
-        <article className="panel courier-quick-stat"><span><CircleDollarSign size={19} /> Pendapatan bersih kurir</span><strong>{formatRupiah(courierEarnings)}</strong><small>Sesudah potongan admin CampusGo 10% pada order lunas.</small></article>
-      </section>
 
-      <div className="courier-columns">
-        <section className="panel">
-          <div className="section-heading"><span className="section-icon"><Bike size={20} /></span><div><h2>Order terdekat</h2><p>Diurutkan dari jarak jemput · radius 5 km.</p></div></div>
-          {incoming.length
-            ? <div className="nearby-order-list">{incoming.map((order) => (
-              <article className="nearby-order-card" key={order.id}>
-                <div className="activity-card-head"><strong>{order.order_code} · {order.distance_meters < 1000 ? `${Math.round(order.distance_meters)} m` : `${(order.distance_meters / 1000).toFixed(2)} km`}</strong><strong>{formatRupiah(order.delivery_fee)}</strong></div>
-                <p>{order.item_description}</p>
-                <div className="activity-route"><span><MapPin size={14} />{order.pickup_address}</span><span><MapPin size={14} />{order.dropoff_address}</span></div>
-                <small>Admin CampusGo {formatRupiah(order.admin_fee)} · Pendapatan bersih kurir {formatRupiah(order.courier_earning)}</small>
-                {order.payment_proof_url && <a className="payment-proof-link" href={order.payment_proof_url} target="_blank" rel="noreferrer">Lihat bukti pembayaran</a>}
-                <small>{order.service_name || 'Pesanan umum'} · {new Date(order.created_at).toLocaleString('id-ID')}</small>
-                <button className="button-primary compact" type="button" onClick={() => acceptOrder(order)} disabled={busy || courier?.availability_status !== 'AVAILABLE'}>Terima Order</button>
-              </article>
-            ))}</div>
-            : <div className="empty-note">{courier?.availability_status === 'AVAILABLE' ? 'Tidak ada pesanan menunggu dalam radius pencarian.' : 'Aktifkan status ketersediaan untuk menerima order.'}</div>}
-          <div className="section-heading courier-task-heading"><span className="section-icon"><PackageCheck size={20} /></span><div><h2>Pengantaran aktif</h2><p>Terima order → ambil barang → unggah bukti antar → selesaikan.</p></div></div>
-          {activeOrders.length
-            ? <div className="nearby-order-list">{activeOrders.map((order) => {
-              const isPickedUp = order.status === 'picked_up';
-              return (
-                <article className={`nearby-order-card ${selectedOrder?.id === order.id ? 'selected' : ''}`} key={order.id} onClick={() => setSelectedId(order.id)}>
-                  <div className="activity-card-head"><strong>{order.order_code}</strong><StatusBadge status={order.status} /></div>
-                  <p>{order.item_description}</p>
-                  <div className="activity-route"><span><MapPin size={14} />{order.pickup_address}</span><span><MapPin size={14} />{order.dropoff_address}</span></div>
-                  <small>Metode: {order.payment_method === 'transfer' ? 'Transfer Bank' : order.payment_method === 'e_wallet' ? 'E-Wallet' : 'Tunai'} · Pendapatan bersih {formatRupiah(order.courier_earning)}</small>
-                  {order.payment_proof_url && <a className="payment-proof-link" href={order.payment_proof_url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>Lihat bukti pembayaran</a>}
+      {newOrderAlert && (
+        <div
+          style={{
+            background: '#fef3c7',
+            border: '1px solid #f59e0b',
+            color: '#92400e',
+            borderRadius: '12px',
+            padding: '12px 16px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '10px',
+            fontWeight: 600
+          }}
+          role="status"
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Bell size={16} /> {newOrderAlert}
+          </span>
+          <button type="button" className="button-secondary compact" onClick={() => setNewOrderAlert(null)}>
+            Tutup
+          </button>
+        </div>
+      )}
 
-                  {isPickedUp && (
-                    <div className="payment-instructions" style={{ marginTop: '8px' }} onClick={(event) => event.stopPropagation()}>
-                      <label className="field-label">
-                        <span><Camera size={14} style={{ verticalAlign: 'middle', marginRight: '4px' }} />Foto bukti barang sudah diantar (wajib, JPG/PNG maks. 5 MB)</span>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,.jpg,.jpeg,.png"
-                          onChange={(event) => handleDeliveryProofChange(order.id, event.target.files?.[0])}
-                        />
-                      </label>
-                      {proofPreviews[order.id] && (
-                        <img
-                          className="payment-proof-preview"
-                          src={proofPreviews[order.id]}
-                          alt={`Pratinjau bukti pengantaran ${order.order_code}`}
-                        />
-                      )}
-                    </div>
-                  )}
+      <div className="stats-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px' }}>
+        <div className="panel" style={{ padding: '14px' }}>
+          <small style={{ color: '#64748b' }}>Status Operasional</small>
+          <div style={{ marginTop: '6px' }}>
+            <StatusBadge status={courier?.availability_status || 'OFFLINE'} />
+          </div>
+        </div>
 
-                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
-                    {!isPickedUp
-                      ? <button className="button-primary compact" type="button" onClick={(event) => { event.stopPropagation(); updateStatus(order, 'picked_up', 'Barang sudah dijemput.'); }} disabled={busy}>Ambil Barang</button>
-                      : <button className="button-primary compact" type="button" onClick={(event) => { event.stopPropagation(); completeDelivery(order); }} disabled={busy || !deliveryProofs[order.id]}>Selesaikan Pengantaran</button>}
-                    <button className="button-secondary compact" type="button" onClick={(event) => { event.stopPropagation(); setChatOrder(order); }}>
-                      <MessageSquare size={14} /> Chat Pelanggan
-                    </button>
-                  </div>
-                </article>
-              );
-            })}</div>
-            : <div className="empty-note">Belum ada order yang Anda terima.</div>}
-        </section>
+        <div className="panel" style={{ padding: '14px' }}>
+          <small style={{ color: '#64748b' }}>Pengantaran Selesai</small>
+          <strong style={{ display: 'block', fontSize: '1.25rem', marginTop: '4px' }}>
+            <Bike size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />
+            {Number(courier?.completed_deliveries || 0)} order
+          </strong>
+        </div>
 
-        <section className="panel">
-          <div className="section-heading"><span className="section-icon"><MapPin size={20} /></span><div><h2>Posisi & rute kurir</h2><p>Klik peta untuk menyimpan titik posisi terbaru ke database.</p></div></div>
-          <div className="courier-map-actions"><span>{location ? `${location.lat.toFixed(6)}, ${location.lng.toFixed(6)}` : 'Koordinat belum tersedia'}</span><button type="button" className="button-secondary compact" onClick={useGps} disabled={locating || busy}><LocateFixed size={14} />{locating ? 'Mencari GPS…' : 'Gunakan GPS'}</button></div>
-          <MapViewer
-            center={location || undefined}
-            pickup={selectedOrder ? { lat: Number(selectedOrder.pickup_lat), lng: Number(selectedOrder.pickup_lng) } : undefined}
-            destination={selectedOrder ? { lat: Number(selectedOrder.dropoff_lat), lng: Number(selectedOrder.dropoff_lng) } : undefined}
-            couriers={courierMarker}
-            routes={route}
-            zones={zones}
-            pointMode="pickup"
-            onMapClick={updateLocation}
-            className="courier-map"
-          />
-          {selectedOrder && <div className="map-route-summary"><span><MapPin size={14} /> Jemput: {selectedOrder.pickup_address}</span><span><MapPin size={14} /> Tujuan: {selectedOrder.dropoff_address}</span><StatusBadge status={selectedOrder.status} /></div>}
-        </section>
+        <div className="panel" style={{ padding: '14px' }}>
+          <small style={{ color: '#64748b' }}>Pendapatan Bersih (Lunas)</small>
+          <strong style={{ display: 'block', fontSize: '1.25rem', color: '#15803d', marginTop: '4px' }}>
+            <DollarSign size={16} style={{ verticalAlign: 'middle', marginRight: '4px' }} />
+            {formatRupiah(courier?.total_earnings || 0)}
+          </strong>
+        </div>
+
+        <div className="panel" style={{ padding: '14px' }}>
+          <small style={{ color: '#64748b' }}>Rating Pelanggan</small>
+          <strong style={{ display: 'block', fontSize: '1.25rem', color: '#b45309', marginTop: '4px' }}>
+            <Star size={16} style={{ verticalAlign: 'middle', marginRight: '4px' }} />
+            {courier?.rating != null ? `${Number(courier.rating).toFixed(1)} / 5.0` : 'Baru'}
+          </strong>
+        </div>
       </div>
 
-      {partnerService && (
+      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className={activeTab === 'operations' ? 'button-primary compact' : 'button-secondary compact'}
+          onClick={() => setActiveTab('operations')}
+        >
+          <Package size={14} /> Operasional & Order Sekitar ({nearbyOrders.length})
+        </button>
+        <button
+          type="button"
+          className={activeTab === 'history' ? 'button-primary compact' : 'button-secondary compact'}
+          onClick={() => setActiveTab('history')}
+        >
+          <History size={14} /> Riwayat & Ulasan ({historyOrders.length})
+        </button>
+        <button
+          type="button"
+          className={activeTab === 'partner' ? 'button-primary compact' : 'button-secondary compact'}
+          onClick={() => setActiveTab('partner')}
+        >
+          <Store size={14} /> Profil Layanan Mitra
+        </button>
+      </div>
+
+      {activeTab === 'operations' && (
+        <div className="courier-columns">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <section className="panel">
+              <div className="section-heading">
+                <span className="section-icon"><Bike size={20} /></span>
+                <div>
+                  <h2>Tugas pengantaran aktif ({activeOrders.length})</h2>
+                  <p>Perbarui status pengambilan, kirim pesan ke pelanggan, dan unggah foto bukti tiba.</p>
+                </div>
+              </div>
+
+              {activeOrders.length ? (
+                <div className="nearby-order-list">
+                  {activeOrders.map((order) => {
+                    const statusLower = String(order.status || '').toLowerCase();
+                    return (
+                      <article key={order.id} className="nearby-order-card selected">
+                        <div className="activity-card-head">
+                          <div>
+                            <strong>{order.order_code} · {order.customer_name}</strong>
+                            {order.customer_phone && (
+                              <small style={{ display: 'block', color: '#475569' }}>
+                                <Phone size={12} style={{ verticalAlign: 'middle', marginRight: '4px' }} />
+                                {order.customer_phone}
+                              </small>
+                            )}
+                          </div>
+                          <StatusBadge status={order.status} />
+                        </div>
+
+                        <p style={{ margin: '6px 0', fontSize: '0.9rem' }}>
+                          <strong>Barang:</strong> {order.item_description}
+                        </p>
+                        <small style={{ display: 'block', color: '#334155' }}>
+                          <strong>Jemput:</strong> {order.pickup_address}
+                        </small>
+                        <small style={{ display: 'block', color: '#334155' }}>
+                          <strong>Tujuan:</strong> {order.dropoff_address}
+                        </small>
+                        <small style={{ display: 'block', color: '#15803d', fontWeight: 600, marginTop: '4px' }}>
+                          Pendapatan Kurir: {formatRupiah(order.courier_earning)} · Metode: {String(order.payment_method || '').toUpperCase()}
+                        </small>
+
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '10px', alignItems: 'center' }}>
+                          <ChatButtonWithBadge
+                            order={order}
+                            currentUserId={currentUserId}
+                            onClick={() => {
+                              unlockAudioContext();
+                              setChatOrder(order);
+                            }}
+                          />
+
+                          {['accepted', 'assigned'].includes(statusLower) && (
+                            <button
+                              type="button"
+                              className="button-primary compact"
+                              disabled={busyAction}
+                              onClick={() => handleUpdateOrderStatus(order.id, 'picked_up')}
+                            >
+                              Barang Sudah Dijemput
+                            </button>
+                          )}
+                        </div>
+
+                        {statusLower === 'picked_up' && (
+                          <div className="payment-instructions" style={{ marginTop: '10px' }}>
+                            <label style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.84rem' }}>
+                              <span>
+                                <Upload size={14} style={{ verticalAlign: 'middle', marginRight: '4px' }} />
+                                Foto Bukti Barang Tiba di Tujuan (JPG/PNG, wajib):
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/jpeg,image/png"
+                                onChange={(event) => {
+                                  const file = event.target.files?.[0] || null;
+                                  setDeliveryProofFiles((prev) => ({ ...prev, [order.id]: file }));
+                                }}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              className="button-primary compact"
+                              style={{ marginTop: '8px' }}
+                              disabled={busyAction || !deliveryProofFiles[order.id]}
+                              onClick={() => handleUpdateOrderStatus(order.id, 'delivered')}
+                            >
+                              <CheckCircle2 size={14} /> Selesaikan Pengantaran
+                            </button>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="empty-note">Belum ada pengantaran aktif. Ambil pesanan baru dari daftar di bawah.</div>
+              )}
+            </section>
+
+            <section className="panel">
+              <div className="section-heading">
+                <span className="section-icon"><Bell size={20} /></span>
+                <div>
+                  <h2>Pesanan baru di radius Anda ({nearbyOrders.length})</h2>
+                  <p>Otomatis diperbarui setiap 5 detik dengan notifikasi suara saat order baru masuk.</p>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
+                <label htmlFor="radius-select" style={{ fontSize: '0.85rem', fontWeight: 600 }}>
+                  Radius pencarian:
+                </label>
+                <select
+                  id="radius-select"
+                  value={radiusKm}
+                  onChange={(event) => {
+                    knownNearbyIdsRef.current = null;
+                    setRadiusKm(Number(event.target.value));
+                  }}
+                >
+                  <option value={3}>3 km</option>
+                  <option value={5}>5 km</option>
+                  <option value={10}>10 km</option>
+                  <option value={25}>25 km</option>
+                </select>
+              </div>
+
+              {nearbyOrders.length ? (
+                <div className="nearby-order-list">
+                  {nearbyOrders.map((order) => (
+                    <article
+                      key={order.id}
+                      className={`nearby-order-card ${Number(selectedNearbyOrderId) === Number(order.id) ? 'selected' : ''}`}
+                      onClick={() => setSelectedNearbyOrderId(order.id)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <div className="activity-card-head">
+                        <div>
+                          <strong>{order.order_code}</strong>
+                          <small style={{ display: 'block', color: '#0f766e', fontWeight: 600 }}>
+                            Jarak dari posisi Anda: {formatDistanceLabel(order.distance_meters)}
+                          </small>
+                        </div>
+                        <strong style={{ color: '#15803d' }}>{formatRupiah(order.courier_earning)}</strong>
+                      </div>
+
+                      <p style={{ margin: '5px 0', fontSize: '0.88rem' }}>{order.item_description}</p>
+                      <small style={{ display: 'block', color: '#475569' }}>
+                        <strong>Jemput:</strong> {order.pickup_address}
+                      </small>
+                      <small style={{ display: 'block', color: '#475569' }}>
+                        <strong>Tujuan:</strong> {order.dropoff_address}
+                      </small>
+
+                      <div style={{ marginTop: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                        <small style={{ color: '#64748b' }}>
+                          {order.service_name ? `Khusus Mitra: ${order.service_name}` : 'Terbuka untuk semua kurir'}
+                        </small>
+                        <button
+                          type="button"
+                          className="button-primary compact"
+                          disabled={busyAction || !isAvailable}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            handleAcceptOrder(order.id);
+                          }}
+                        >
+                          {isAvailable ? 'Terima Pesanan' : 'Aktifkan Status Dulu'}
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="empty-note">Belum ada pesanan menunggu di dalam radius {radiusKm} km.</div>
+              )}
+            </section>
+          </div>
+
+          <section className="panel">
+            <div className="section-heading">
+              <span className="section-icon"><Navigation size={20} /></span>
+              <div>
+                <h2>Peta posisi kurir & rute pengantaran</h2>
+                <p>Klik pada peta untuk memperbarui lokasi Anda atau gunakan GPS perangkat.</p>
+              </div>
+            </div>
+
+            <div className="courier-map-actions">
+              <button type="button" className="button-secondary compact" onClick={handleUseGpsLocation}>
+                <Crosshair size={14} /> Perbarui dari GPS Saya
+              </button>
+              <small style={{ color: '#475569' }}>
+                Koordinat Anda: {courierPoint.lat.toFixed(5)}, {courierPoint.lng.toFixed(5)}
+              </small>
+            </div>
+
+            <MapViewer
+              center={courierPoint}
+              pickup={
+                focusedOrder?.pickup_lat != null && focusedOrder?.pickup_lng != null
+                  ? { lat: Number(focusedOrder.pickup_lat), lng: Number(focusedOrder.pickup_lng) }
+                  : null
+              }
+              destination={
+                focusedOrder?.dropoff_lat != null && focusedOrder?.dropoff_lng != null
+                  ? { lat: Number(focusedOrder.dropoff_lat), lng: Number(focusedOrder.dropoff_lng) }
+                  : null
+              }
+              couriers={mapCouriers}
+              routes={mapRoutes}
+              zones={zones}
+              onMapClick={handleMapClick}
+              onSelectLocation={handleMapClick}
+              className="courier-map"
+            />
+          </section>
+        </div>
+      )}
+
+      {activeTab === 'history' && (
+        <div className="courier-columns">
+          <section className="panel">
+            <div className="section-heading">
+              <span className="section-icon"><History size={20} /></span>
+              <div>
+                <h2>Riwayat pengantaran ({historyOrders.length})</h2>
+                <p>Daftar pesanan yang telah selesai diantar maupun dibatalkan.</p>
+              </div>
+            </div>
+
+            {historyOrders.length ? (
+              <div className="nearby-order-list">
+                {historyOrders.map((order) => (
+                  <article key={order.id} className="nearby-order-card">
+                    <div className="activity-card-head">
+                      <div>
+                        <strong>{order.order_code} · {order.customer_name}</strong>
+                        <small style={{ display: 'block', color: '#64748b' }}>
+                          {new Date(order.created_at).toLocaleString('id-ID')}
+                        </small>
+                      </div>
+                      <StatusBadge status={order.status} />
+                    </div>
+                    <p style={{ margin: '5px 0', fontSize: '0.88rem' }}>{order.item_description}</p>
+                    <small style={{ display: 'block', color: '#475569' }}>
+                      {order.pickup_address} → {order.dropoff_address}
+                    </small>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px', flexWrap: 'wrap', gap: '8px' }}>
+                      <strong style={{ color: '#15803d' }}>Pendapatan: {formatRupiah(order.courier_earning)}</strong>
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                        {order.delivery_proof_url && (
+                          <a href={order.delivery_proof_url} target="_blank" rel="noreferrer" className="button-secondary compact">
+                            <ExternalLink size={13} /> Bukti Tiba
+                          </a>
+                        )}
+                        <ChatButtonWithBadge
+                          order={order}
+                          currentUserId={currentUserId}
+                          onClick={() => {
+                            unlockAudioContext();
+                            setChatOrder(order);
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <div className="empty-note">Belum ada riwayat pengantaran.</div>
+            )}
+          </section>
+
+          <section className="panel">
+            <div className="section-heading">
+              <span className="section-icon"><Star size={20} /></span>
+              <div>
+                <h2>Ulasan dari pelanggan ({ratings.length})</h2>
+                <p>Skor bintang dan komentar pelanggan yang tampil pada profil mitra Anda.</p>
+              </div>
+            </div>
+
+            {ratings.length ? (
+              <div className="nearby-order-list">
+                {ratings.map((item) => (
+                  <article key={item.id} className="nearby-order-card">
+                    <div className="activity-card-head">
+                      <strong>{item.customer_name} · {item.order_code}</strong>
+                      <span style={{ color: '#d97706', fontWeight: 700 }}>
+                        {renderStars(item.score)} ({item.score}/5)
+                      </span>
+                    </div>
+                    <p style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
+                      {item.comment ? `“${item.comment}”` : 'Memberikan penilaian tanpa komentar tertulis.'}
+                    </p>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <div className="empty-note">Belum ada ulasan dari pelanggan.</div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {activeTab === 'partner' && (
         <section className="panel">
           <div className="section-heading">
             <span className="section-icon"><Store size={20} /></span>
             <div>
-              <h2>Profil layanan mitra</h2>
-              <p>
-                Status: <strong>{verificationLabels[partnerService.verification_status] || partnerService.verification_status}</strong>
-                {partnerService.location_lat != null && partnerService.location_lng != null
-                  ? ` · Titik layanan: ${Number(partnerService.location_lat).toFixed(5)}, ${Number(partnerService.location_lng).toFixed(5)}`
-                  : ''}
-              </p>
+              <h2>Profil & deskripsi layanan mitra</h2>
+              <p>Informasi ini dilihat langsung oleh pelanggan saat memilih mitra di halaman pemesanan.</p>
             </div>
           </div>
-          <form className="booking-form" onSubmit={(event) => savePartnerService(event, false)}>
-            <div className="preset-grid">
-              <label className="field-label">Nama layanan / toko mitra
+
+          {partnerService && (
+            <div style={{ marginBottom: '12px' }}>
+              <StatusBadge status={partnerService.verification_status || 'pending'} />
+            </div>
+          )}
+
+          <form className="form-grid" onSubmit={handleSavePartnerService}>
+            <label className="field">
+              <span className="field-label">Nama Layanan Mitra</span>
+              <input
+                type="text"
+                required
+                value={serviceName}
+                onChange={(event) => setServiceName(event.target.value)}
+                placeholder="Contoh: Kurir Cepat Balunijuk & UBB"
+              />
+            </label>
+
+            <label className="field">
+              <span className="field-label">Area Cakupan Wilayah</span>
+              <input
+                type="text"
+                required
+                value={serviceArea}
+                onChange={(event) => setServiceArea(event.target.value)}
+                placeholder="Contoh: Kampus Terpadu UBB, Balunijuk, Merawang, Pangkalpinang"
+              />
+            </label>
+
+            <label className="field">
+              <span className="field-label">Deskripsi & Spesialisasi Layanan</span>
+              <textarea
+                rows={3}
+                value={serviceDescription}
+                onChange={(event) => setServiceDescription(event.target.value)}
+                placeholder="Jelaskan layanan unggulan Anda (misalnya antar dokumen kampus, titip beli makanan, dll.)…"
+              />
+            </label>
+
+            <div className="form-grid" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
+              <label className="field">
+                <span className="field-label">Latitude Pangkalan</span>
                 <input
-                  value={serviceForm.service_name}
-                  onChange={(event) => setServiceForm((prev) => ({ ...prev, service_name: event.target.value }))}
-                  maxLength={120}
-                  required
-                  placeholder="Contoh: Kurir Cepat UBB / Print & Antar Balunijuk"
+                  type="number"
+                  step="any"
+                  value={serviceLat}
+                  onChange={(event) => setServiceLat(Number(event.target.value))}
                 />
               </label>
-              <label className="field-label">Area layanan
+              <label className="field">
+                <span className="field-label">Longitude Pangkalan</span>
                 <input
-                  value={serviceForm.service_area}
-                  onChange={(event) => setServiceForm((prev) => ({ ...prev, service_area: event.target.value }))}
-                  maxLength={150}
-                  required
-                  placeholder="Contoh: Kampus Terpadu UBB Balunijuk, Merawang"
+                  type="number"
+                  step="any"
+                  value={serviceLng}
+                  onChange={(event) => setServiceLng(Number(event.target.value))}
                 />
               </label>
             </div>
-            <label className="field-label">Deskripsi layanan
-              <input
-                value={serviceForm.description}
-                onChange={(event) => setServiceForm((prev) => ({ ...prev, description: event.target.value }))}
-                maxLength={255}
-                placeholder="Contoh: Menerima titip beli makanan, cetak dokumen, dan antar paket sekitar kampus"
-              />
-            </label>
+
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              <button type="submit" className="button-primary" disabled={savingService}>
-                <Save size={15} /> {savingService ? 'Menyimpan…' : 'Simpan profil layanan'}
+              <button
+                type="button"
+                className="button-secondary compact"
+                onClick={() => {
+                  setMapClickMode('partner_service');
+                  setActiveTab('operations');
+                  setMessage('Klik titik pangkalan mitra pada peta di tab Operasional.');
+                }}
+              >
+                <MapPin size={14} /> Pilih Titik Pangkalan di Peta
               </button>
-              {location && (
-                <button
-                  type="button"
-                  className="button-secondary"
-                  disabled={savingService}
-                  onClick={() => savePartnerService(null, true)}
-                >
-                  <LocateFixed size={15} /> Samakan titik layanan dengan posisi kurir
-                </button>
-              )}
+              <button type="submit" className="button-primary" disabled={savingPartner}>
+                <ShieldCheck size={15} /> {savingPartner ? 'Menyimpan…' : 'Simpan Profil Mitra'}
+              </button>
             </div>
           </form>
         </section>
       )}
 
-      {chatOrder && <OrderChatModal order={chatOrder} onClose={() => setChatOrder(null)} />}
+      {chatOrder && (
+        <OrderChatModal
+          order={chatOrder}
+          currentUserId={currentUserId}
+          onClose={() => {
+            setChatOrder(null);
+            loadDashboardData(true);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -12,8 +12,10 @@ const pool = require('./db');
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
-const campus = { lat: -2.0705, lng: 106.078 };
-const campusPointWkt = 'POINT(106.078 -2.0705)';
+const campus = { lat: -2.0705, lng: 106.0772 };
+const campusPointWkt = 'POINT(106.0772 -2.0705)';
+const ubbCampusZoneWkt = 'POLYGON((106.0710 -2.0760, 106.0840 -2.0760, 106.0840 -2.0655, 106.0710 -2.0655, 106.0710 -2.0760))';
+const wideServiceZoneWkt = 'POLYGON((105.9000 -2.2500, 106.2200 -2.2500, 106.2200 -1.9200, 105.9000 -1.9200, 105.9000 -2.2500))';
 const paymentUploads = path.resolve(__dirname, '../uploads/payments');
 const deliveryUploads = path.resolve(__dirname, '../uploads/deliveries');
 fs.mkdirSync(paymentUploads, { recursive: true });
@@ -106,6 +108,54 @@ async function migrateDatabase() {
       CONSTRAINT \`fk_msg_sender\` FOREIGN KEY (\`sender_id\`) REFERENCES \`users\` (\`user_id\`) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
   );
+
+  await pool.execute(
+    `UPDATE couriers
+     SET current_location = ST_GeomFromText(?, 4326, 'axis-order=long-lat')
+     WHERE current_location IS NULL`,
+    [campusPointWkt]
+  );
+
+  const [campusZones] = await pool.execute(
+    "SELECT id FROM campus_zones WHERE LOWER(zone_name) LIKE '%kampus%' LIMIT 1"
+  );
+  if (campusZones[0]) {
+    await pool.execute(
+      `UPDATE campus_zones
+       SET zone_name = 'Zona Kampus Terpadu UBB (Balunijuk)',
+           description = 'Area seluruh gedung dan fasilitas Kampus Terpadu Universitas Bangka Belitung',
+           boundary = ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
+           is_active = 1
+       WHERE id = ?`,
+      [ubbCampusZoneWkt, campusZones[0].id]
+    );
+  } else {
+    await pool.execute(
+      `INSERT INTO campus_zones (zone_name, description, is_active, boundary)
+       VALUES ('Zona Kampus Terpadu UBB (Balunijuk)', 'Area seluruh gedung dan fasilitas Kampus Terpadu Universitas Bangka Belitung', 1, ST_GeomFromText(?, 4326, 'axis-order=long-lat'))`,
+      [ubbCampusZoneWkt]
+    );
+  }
+
+  const [wideZones] = await pool.execute(
+    "SELECT id FROM campus_zones WHERE zone_name = 'Zona Layanan Balunijuk, Merawang, Pagarawan & Pangkalpinang' LIMIT 1"
+  );
+  if (wideZones[0]) {
+    await pool.execute(
+      `UPDATE campus_zones
+       SET boundary = ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
+           is_active = 1
+       WHERE id = ?`,
+      [wideServiceZoneWkt, wideZones[0].id]
+    );
+  } else {
+    await pool.execute(
+      `INSERT INTO campus_zones (zone_name, description, is_active, boundary)
+       VALUES ('Zona Layanan Balunijuk, Merawang, Pagarawan & Pangkalpinang', 'Cakupan penjemputan & pengantaran sekitar Balunijuk, Merawang, Pagarawan, Pangkalpinang, dan sekitarnya', 1, ST_GeomFromText(?, 4326, 'axis-order=long-lat'))`,
+      [wideServiceZoneWkt]
+    );
+  }
+
   await pool.query(
     `UPDATE payments SET total_amount = delivery_fee,
        admin_fee = ROUND(delivery_fee * 0.10, 2),
@@ -217,12 +267,12 @@ async function validateServicePoints(executor, pickupWkt, destinationWkt) {
          WHERE z.is_active = 1 AND ST_Within(p.destination_point, z.boundary)
        ) AS destination_inside,
        COALESCE((
-         SELECT GROUP_CONCAT(z.zone_name ORDER BY z.zone_name SEPARATOR ', ')
+         SELECT GROUP_CONCAT(z.zone_name ORDER BY ST_Area(z.boundary) ASC SEPARATOR ', ')
          FROM campus_zones z CROSS JOIN points p
          WHERE z.is_active = 1 AND ST_Contains(z.boundary, p.pickup_point)
        ), '') AS pickup_zones,
        COALESCE((
-         SELECT GROUP_CONCAT(z.zone_name ORDER BY z.zone_name SEPARATOR ', ')
+         SELECT GROUP_CONCAT(z.zone_name ORDER BY ST_Area(z.boundary) ASC SEPARATOR ', ')
          FROM campus_zones z CROSS JOIN points p
          WHERE z.is_active = 1 AND ST_Within(p.destination_point, z.boundary)
        ), '') AS destination_zones
@@ -257,11 +307,11 @@ app.get('/api/geocoding/search', requireAuth, asyncRoute(async (req, res) => {
   lastGeocodeRequest = now;
   const params = new URLSearchParams({
     format: 'jsonv2',
-    q: query,
-    limit: '5',
+    q: `${query}, Bangka Belitung`,
+    limit: '6',
     countrycodes: 'id',
     bounded: '1',
-    viewbox: '105.97,-2.14,106.18,-2.00'
+    viewbox: '105.90,-2.25,106.22,-1.92'
   });
   let response;
   try {
@@ -270,7 +320,7 @@ app.get('/api/geocoding/search', requireAuth, asyncRoute(async (req, res) => {
       signal: AbortSignal.timeout(8000)
     });
   } catch (error) {
-    return res.status(502).json({ message: 'Layanan pencarian alamat sedang tidak tersedia. Coba preset atau pilih titik di peta.' });
+    return res.status(502).json({ message: 'Layanan pencarian alamat sedang tidak tersedia. Coba pilih wilayah atau klik titik di peta.' });
   }
   if (!response.ok) return res.status(502).json({ message: 'Penyedia pencarian alamat mengembalikan kesalahan.' });
   const results = await response.json();
@@ -320,7 +370,7 @@ app.post('/api/auth/register', asyncRoute(async (req, res) => {
       await connection.execute(
         `INSERT INTO partner_services (user_id, service_name, service_area, service_location)
          VALUES (?, ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'))`,
-        [userId, `Kurir ${name.trim()}`, 'Kampus Terpadu UBB Balunijuk, Merawang', campusPointWkt]
+        [userId, `Kurir ${name.trim()}`, 'Balunijuk, Merawang, Pagarawan & Pangkalpinang', campusPointWkt]
       );
     }
     await connection.commit();
@@ -353,7 +403,13 @@ app.get('/api/admin/orders', requireAuth, allow('admin'), asyncRoute(async (req,
       o.item_description, o.pickup_address, o.destination_address AS dropoff_address,
       LOWER(o.order_status) AS status, o.created_at, o.delivery_proof_url,
       customer.full_name AS customer_name,
-      courier.full_name AS courier_name, ps.service_name,
+      courier.full_name AS courier_name,
+      courier.phone_number AS courier_phone,
+      cr.availability_status AS courier_status,
+      cr.vehicle_type AS courier_vehicle_type,
+      ST_Latitude(cr.current_location) AS courier_lat,
+      ST_Longitude(cr.current_location) AS courier_lng,
+      ps.service_name,
       p.payment_id, LOWER(p.payment_status) AS payment_status,
       LOWER(p.payment_method) AS payment_method, p.delivery_fee,
       p.total_amount, p.admin_fee, p.courier_earning, p.payment_proof_url,
@@ -478,12 +534,26 @@ app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
       COALESCE(p.courier_earning, 0) AS courier_earning, p.payment_proof_url,
       o.delivery_proof_url,
       o.created_at, o.customer_id, o.courier_id, o.partner_service_id,
-      c.full_name AS customer_name, crUser.full_name AS courier_name,
+      c.full_name AS customer_name, c.phone_number AS customer_phone,
+      crUser.full_name AS courier_name,
+      crUser.phone_number AS courier_phone,
+      cr.availability_status AS courier_status,
+      cr.vehicle_type AS courier_vehicle_type,
+      ST_Latitude(cr.current_location) AS courier_lat,
+      ST_Longitude(cr.current_location) AS courier_lng,
       ps.service_name,
       LOWER(p.payment_status) AS payment_status,
       LOWER(p.payment_method) AS payment_method,
       r.distance_km, COALESCE(r.duration_seconds, r.estimated_duration * 60) AS duration_seconds,
       EXISTS (SELECT 1 FROM ratings rating WHERE rating.order_id = o.order_id) AS has_rating,
+      rt.score AS rating_score,
+      rt.review AS rating_review,
+      rt.created_at AS rating_created_at,
+      (SELECT COUNT(*) FROM order_messages m WHERE m.order_id = o.order_id) AS total_messages,
+      (SELECT COUNT(*) FROM order_messages m WHERE m.order_id = o.order_id AND m.sender_id <> ?) AS other_messages_count,
+      (SELECT MAX(m.message_id) FROM order_messages m WHERE m.order_id = o.order_id) AS last_message_id,
+      (SELECT m.sender_id FROM order_messages m WHERE m.order_id = o.order_id ORDER BY m.message_id DESC LIMIT 1) AS last_message_sender_id,
+      (SELECT m.message_text FROM order_messages m WHERE m.order_id = o.order_id ORDER BY m.message_id DESC LIMIT 1) AS last_message_text,
       ST_AsGeoJSON(r.route_geometry) AS route_geojson,
       ST_Latitude(o.pickup_location) AS pickup_lat, ST_Longitude(o.pickup_location) AS pickup_lng,
       ST_Latitude(o.destination_location) AS dropoff_lat, ST_Longitude(o.destination_location) AS dropoff_lng
@@ -494,13 +564,16 @@ app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
      LEFT JOIN payments p ON p.order_id = o.order_id
      LEFT JOIN partner_services ps ON ps.id = o.partner_service_id
      LEFT JOIN delivery_routes r ON r.order_id = o.order_id
+     LEFT JOIN ratings rt ON rt.order_id = o.order_id AND rt.is_visible = 1
      ${where}
      ORDER BY o.created_at DESC`,
-    params
+    [req.user.id, ...params]
   );
   return res.json({
     orders: orders.map(({ route_geojson, ...order }) => ({
       ...order,
+      total_messages: Number(order.total_messages || 0),
+      other_messages_count: Number(order.other_messages_count || 0),
       route_geometry: route_geojson
         ? (typeof route_geojson === 'string' ? JSON.parse(route_geojson) : route_geojson)
         : null
@@ -511,23 +584,74 @@ app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
 app.get('/api/partner/services', requireAuth, asyncRoute(async (req, res) => {
   const [services] = await pool.execute(
     `SELECT ps.id, ps.user_id, ps.service_name, ps.description, ps.service_area,
-      c.courier_id, c.availability_status, c.vehicle_type, u.full_name AS partner_name,
+      c.courier_id, c.availability_status, c.vehicle_type,
+      u.full_name AS partner_name, u.phone_number AS partner_phone,
       ST_Latitude(ps.service_location) AS location_lat,
-      ST_Longitude(ps.service_location) AS location_lng
+      ST_Longitude(ps.service_location) AS location_lng,
+      (SELECT AVG(r.score)
+       FROM ratings r
+       WHERE r.courier_id = c.courier_id AND r.is_visible = 1) AS rating,
+      (SELECT COUNT(*)
+       FROM ratings r
+       WHERE r.courier_id = c.courier_id AND r.is_visible = 1) AS rating_count,
+      (SELECT COUNT(*)
+       FROM orders o
+       WHERE o.courier_id = c.courier_id AND o.order_status IN ('COMPLETED', 'DELIVERED')) AS completed_deliveries
      FROM partner_services ps
      JOIN users u ON u.user_id = ps.user_id AND u.is_active = 1
      LEFT JOIN couriers c ON c.user_id = ps.user_id
      WHERE ps.verification_status = 'approved'
-     ORDER BY ps.service_name`
+     ORDER BY
+       CASE c.availability_status
+         WHEN 'AVAILABLE' THEN 1
+         WHEN 'BUSY' THEN 2
+         ELSE 3
+       END,
+       rating DESC,
+       ps.service_name ASC`
   );
-  return res.json({ services });
+
+  const courierIds = services
+    .map((service) => service.courier_id)
+    .filter((id) => id !== null && id !== undefined);
+
+  const reviewsByCourier = new Map();
+  if (courierIds.length > 0) {
+    const placeholders = courierIds.map(() => '?').join(', ');
+    const [reviews] = await pool.execute(
+      `SELECT r.rating_id AS id, r.courier_id, r.score, r.review AS comment, r.created_at,
+        customer.full_name AS customer_name
+       FROM ratings r
+       JOIN users customer ON customer.user_id = r.customer_id
+       WHERE r.courier_id IN (${placeholders}) AND r.is_visible = 1
+       ORDER BY r.created_at DESC`,
+      courierIds
+    );
+    for (const review of reviews) {
+      const list = reviewsByCourier.get(review.courier_id) || [];
+      if (list.length < 3) {
+        list.push(review);
+        reviewsByCourier.set(review.courier_id, list);
+      }
+    }
+  }
+
+  return res.json({
+    services: services.map((service) => ({
+      ...service,
+      rating: service.rating !== null ? Number(service.rating) : null,
+      rating_count: Number(service.rating_count || 0),
+      completed_deliveries: Number(service.completed_deliveries || 0),
+      recent_reviews: service.courier_id ? (reviewsByCourier.get(service.courier_id) || []) : []
+    }))
+  });
 }));
 
 app.get('/api/spatial/nearby', requireAuth, asyncRoute(async (req, res) => {
   const { lat, lng } = req.query;
   const latitude = Number(lat);
   const longitude = Number(lng);
-  const radiusKm = Number(req.query.radius_km || 3);
+  const radiusKm = Number(req.query.radius_km || 25);
   if (
     !validCoordinate(lat, -90, 90) ||
     !validCoordinate(lng, -180, 180) ||
@@ -665,7 +789,7 @@ app.get('/api/spatial/distance', requireAuth, asyncRoute(async (req, res) => {
 app.get('/api/spatial/zones', requireAuth, asyncRoute(async (req, res) => {
   const [zones] = await pool.execute(
     `SELECT id, zone_name, description, is_active, ST_AsGeoJSON(boundary) AS geojson
-     FROM campus_zones WHERE is_active = 1 ORDER BY zone_name`
+     FROM campus_zones WHERE is_active = 1 ORDER BY ST_Area(boundary) ASC`
   );
   return res.json({ zones: featureCollection(zones) });
 }));
@@ -693,15 +817,34 @@ app.get('/api/spatial/zones/:id/contains', requireAuth, asyncRoute(async (req, r
   if (!validCoordinate(lat, -90, 90) || !validCoordinate(lng, -180, 180)) {
     return res.status(400).json({ message: 'Tentukan koordinat latitude dan longitude yang valid.' });
   }
+  const [matchingZones] = await pool.execute(
+    `SELECT id, zone_name, description, is_active,
+      1 AS contains_point,
+      ST_AsGeoJSON(boundary) AS geojson
+     FROM campus_zones
+     WHERE is_active = 1
+       AND ST_Contains(boundary, ST_SRID(POINT(?, ?), 4326))
+     ORDER BY ST_Area(boundary) ASC
+     LIMIT 1`,
+    [Number(lng), Number(lat)]
+  );
+  if (matchingZones[0]) {
+    const { geojson, contains_point, ...zone } = matchingZones[0];
+    return res.json({
+      zone: { ...zone, geometry: typeof geojson === 'string' ? JSON.parse(geojson) : geojson },
+      contains: Boolean(contains_point),
+      predicate: 'ST_Contains'
+    });
+  }
   const [zones] = await pool.execute(
     `SELECT id, zone_name, description, is_active,
-      ST_Contains(boundary, ST_SRID(POINT(?, ?), 4326)) AS contains_point,
+      0 AS contains_point,
       ST_AsGeoJSON(boundary) AS geojson
      FROM campus_zones
      WHERE id = ? AND is_active = 1`,
-    [Number(lng), Number(lat), req.params.id]
+    [req.params.id]
   );
-  if (!zones[0]) return res.status(404).json({ message: 'Zona kampus tidak ditemukan.' });
+  if (!zones[0]) return res.status(404).json({ message: 'Zona layanan tidak ditemukan.' });
   const { geojson, contains_point, ...zone } = zones[0];
   return res.json({
     zone: { ...zone, geometry: typeof geojson === 'string' ? JSON.parse(geojson) : geojson },
@@ -798,13 +941,13 @@ app.post('/api/orders', requireAuth, allow('customer'), paymentUpload.single('pa
       }
     }
     const zoneValidation = await validateServicePoints(connection, pickupWkt, destinationWkt);
-    if (!zoneValidation.pickup.inside || !zoneValidation.destination.inside) {
-      const outside = [
-        !zoneValidation.pickup.inside && 'titik jemput',
-        !zoneValidation.destination.inside && 'titik tujuan'
-      ].filter(Boolean).join(' dan ');
+    if (!zoneValidation.pickup.inside) {
       await connection.rollback();
-      return res.status(400).json({ message: `${outside} berada di luar zona layanan kampus.` });
+      return res.status(400).json({ message: 'Titik pengambilan barang berada di luar area layanan (Balunijuk, Merawang, Pagarawan, Pangkalpinang & sekitarnya).' });
+    }
+    if (!zoneValidation.destination.inside) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'Titik tujuan berada di luar area layanan (Kampus Terpadu UBB, Balunijuk, Merawang, Pagarawan, Pangkalpinang & sekitarnya).' });
     }
     const road = await fetchRoadRoute(
       { lat: Number(pickup_lat), lng: Number(pickup_lng) },
@@ -907,7 +1050,7 @@ app.post('/api/orders', requireAuth, allow('customer'), paymentUpload.single('pa
 }));
 
 app.get('/api/couriers/orders/nearby', requireAuth, allow('courier'), asyncRoute(async (req, res) => {
-  const radiusKm = Number(req.query.radius_km || 5);
+  const radiusKm = Number(req.query.radius_km || 25);
   if (!Number.isFinite(radiusKm) || radiusKm < 0.1 || radiusKm > 50) {
     return res.status(400).json({ message: 'Radius pencarian harus antara 0,1 sampai 50 km.' });
   }
@@ -958,6 +1101,27 @@ app.get('/api/couriers/orders/nearby', requireAuth, allow('courier'), asyncRoute
     radius_km: radiusKm,
     orders: orders.map((order) => ({ ...order, distance_meters: Number(order.distance_meters) }))
   });
+}));
+
+app.get('/api/couriers/ratings', requireAuth, allow('courier'), asyncRoute(async (req, res) => {
+  const [couriers] = await pool.execute(
+    'SELECT courier_id FROM couriers WHERE user_id = ?',
+    [req.user.id]
+  );
+  if (!couriers[0]) return res.status(404).json({ message: 'Profil kurir tidak ditemukan.' });
+  const [ratings] = await pool.execute(
+    `SELECT r.rating_id AS id, r.order_id, r.score, r.review AS comment, r.created_at,
+      CONCAT('CG-', LPAD(o.order_id, 6, '0')) AS order_code,
+      o.item_description,
+      customer.full_name AS customer_name
+     FROM ratings r
+     JOIN orders o ON o.order_id = r.order_id
+     JOIN users customer ON customer.user_id = r.customer_id
+     WHERE r.courier_id = ? AND r.is_visible = 1
+     ORDER BY r.created_at DESC`,
+    [couriers[0].courier_id]
+  );
+  return res.json({ ratings });
 }));
 
 app.patch('/api/couriers/location', requireAuth, allow('courier'), asyncRoute(async (req, res) => {
@@ -1274,7 +1438,7 @@ app.get('/api/couriers/me', requireAuth, allow('courier'), asyncRoute(async (req
         WHERE o.courier_id = couriers.courier_id
           AND o.order_status IN ('COMPLETED', 'DELIVERED')
           AND p.payment_status = 'PAID') AS total_earnings,
-       (SELECT AVG(r.score) FROM ratings r WHERE r.courier_id = couriers.courier_id) AS rating
+       (SELECT AVG(r.score) FROM ratings r WHERE r.courier_id = couriers.courier_id AND r.is_visible = 1) AS rating
      FROM couriers WHERE user_id = ?`,
     [req.user.id]
   );
@@ -1432,7 +1596,7 @@ app.get('/api/admin/overview', requireAuth, allow('admin'), asyncRoute(async (re
   );
   const [zoneRows] = await pool.query(
     `SELECT id, zone_name, description, ST_AsGeoJSON(boundary) AS geojson
-     FROM campus_zones WHERE is_active = 1 ORDER BY zone_name`
+     FROM campus_zones WHERE is_active = 1 ORDER BY ST_Area(boundary) ASC`
   );
   const [routeRows] = await pool.query(
     `SELECT r.route_id AS id, r.order_id,
