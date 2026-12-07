@@ -278,7 +278,7 @@ export default function CustomerPage() {
   return (
     <div className="page-stack">
       <div className="page-title-row">
-        <div><span className="eyebrow">Layanan pelanggan</span><h1>Buat pesanan kurir</h1><p>Pilih titik jemput, tujuan, dan mitra. Jarak serta tarif dihitung oleh API spasial.</p></div>
+        <div><span className="eyebrow">Layanan pelanggan</span><h1>Buat pesanan kurir</h1><p>Pilih titik jemput, tujuan, dan mitra. Jarak serta tarif dihitung otomatis.</p></div>
         <Link className="button-secondary" to="/customer/activity">Lihat pesanan saya</Link>
       </div>
       {error && <div className="notice error" role="alert">{error}</div>}
@@ -347,10 +347,10 @@ export default function CustomerPage() {
           {zoneError && <div className="notice error" role="alert">Validasi zona gagal: {zoneError}</div>}
           {zoneValidation && <div className="order-zone-status">
             <div className={zoneValidation.pickup.inside ? 'zone-membership inside' : 'zone-membership outside'} role="status">
-              Titik jemput: {zoneValidation.pickup.inside ? 'di dalam ' + zoneValidation.pickup.zones.join(', ') : 'di luar zona layanan'} · {zoneValidation.pickup.predicate}.
+              Titik jemput: {zoneValidation.pickup.inside ? 'di dalam ' + zoneValidation.pickup.zones.join(', ') : 'di luar zona layanan'}.
             </div>
             <div className={zoneValidation.destination.inside ? 'zone-membership inside' : 'zone-membership outside'} role="status">
-              Titik tujuan: {zoneValidation.destination.inside ? 'di dalam ' + zoneValidation.destination.zones.join(', ') : 'di luar zona layanan'} · {zoneValidation.destination.predicate}.
+              Titik tujuan: {zoneValidation.destination.inside ? 'di dalam ' + zoneValidation.destination.zones.join(', ') : 'di luar zona layanan'}.
             </div>
           </div>}
           <div className="preset-grid payment-fields">
@@ -362,11 +362,11 @@ export default function CustomerPage() {
               </select>
             </label>
             <div className="estimated-cost" aria-live="polite">
-              <span>{measuring ? 'Menghitung jarak spasial…' : measurement ? measurement.distance_km.toFixed(2) + ' km · ±' + formatDuration(measurement.duration_seconds) : 'Jarak belum tersedia'}</span>
+              <span>{measuring ? 'Menghitung jarak…' : measurement ? measurement.distance_km.toFixed(2) + ' km · ±' + formatDuration(measurement.duration_seconds) : 'Jarak belum tersedia'}</span>
               <strong>{measurement ? formatRupiah(measurement.delivery_fee) : '—'}</strong>
             </div>
           </div>
-          {measurement && <div className="coordinate-summary"><span><MapPin size={14} />Jarak database: {measurement.distance_meters < 1000 ? measurement.distance_meters.toFixed(0) + ' m' : measurement.distance_km.toFixed(2) + ' km'}</span></div>}
+          {measurement && <div className="coordinate-summary"><span><MapPin size={14} />Jarak tempuh: {measurement.distance_meters < 1000 ? measurement.distance_meters.toFixed(0) + ' m' : measurement.distance_km.toFixed(2) + ' km'}</span></div>}
           {measurement?.pricing && <div className="pricing-breakdown">
             <span>Rincian ongkos</span>
             <small>Tarif dasar {formatRupiah(measurement.pricing.base_fee)} + {formatRupiah(measurement.pricing.per_km_fee)} × {measurement.pricing.billable_km} km (pembulatan ke atas)</small>
@@ -387,7 +387,7 @@ export default function CustomerPage() {
           </button>
         </form>
         <aside className="booking-aside">
-          <div className="section-heading"><span className="section-icon"><Route size={20} /></span><div><h2>Rute pengiriman</h2><p>Garis pada peta berasal dari query ST_AsGeoJSON.</p></div></div>
+          <div className="section-heading"><span className="section-icon"><Route size={20} /></span><div><h2>Rute pengiriman</h2><p>Estimasi jarak dan waktu tempuh berdasarkan jalur jalan.</p></div></div>
           <div className="route-summary-card">
             <span>Jarak & waktu estimasi</span>
             <strong>{measurement ? measurement.distance_km.toFixed(2) + ' km' : measuring ? 'Menghitung…' : '—'}</strong>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ClipboardList, MapPin, MessageSquare, PackageCheck, RefreshCw, Star, XCircle } from 'lucide-react';
+import { ClipboardList, Image as ImageIcon, MapPin, MessageSquare, PackageCheck, RefreshCw, Star, XCircle } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { apiRequest } from '../api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
@@ -121,6 +121,15 @@ export default function ActivityPage() {
                 <small>{paymentMethodLabels[String(order.payment_method || '').toUpperCase()] || 'Metode belum dipilih'}</small>
                 {order.distance_km != null && <small>{Number(order.distance_km).toFixed(2)} km · ±{Math.ceil(Number(order.duration_seconds || 0) / 60)} menit</small>}
               </div>
+              {order.delivery_proof_url && (
+                <div className="payment-instructions" style={{ marginTop: '8px' }}>
+                  <strong><ImageIcon size={14} style={{ verticalAlign: 'middle', marginRight: '4px' }} />Bukti barang sudah diantar</strong>
+                  <a href={order.delivery_proof_url} target="_blank" rel="noreferrer">
+                    <img className="payment-proof-preview" src={order.delivery_proof_url} alt={`Bukti pengantaran ${order.order_code}`} />
+                  </a>
+                  <a className="payment-proof-link" href={order.delivery_proof_url} target="_blank" rel="noreferrer">Buka ukuran penuh</a>
+                </div>
+              )}
               {route && <MapViewer
                 pickup={{ lat: Number(order.pickup_lat), lng: Number(order.pickup_lng) }}
                 destination={{ lat: Number(order.dropoff_lat), lng: Number(order.dropoff_lng) }}

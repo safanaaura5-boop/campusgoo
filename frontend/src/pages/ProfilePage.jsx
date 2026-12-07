@@ -109,7 +109,7 @@ export default function ProfilePage() {
           </div>
           {zoneCheck?.loading && <div className="zone-membership pending" role="status">Memeriksa titik lokasi di dalam zona kampus…</div>}
           {zoneCheck?.contains !== undefined && <div className={`zone-membership ${zoneCheck.contains ? 'inside' : 'outside'}`} role="status">
-            {zoneCheck.contains ? 'Titik berada di dalam' : 'Titik berada di luar'} {zoneCheck.zone.zone_name} · diperiksa dengan MySQL ST_Contains.
+            {zoneCheck.contains ? 'Titik berada di dalam' : 'Titik berada di luar'} {zoneCheck.zone.zone_name}.
           </div>}
           {zoneCheck?.error && <div className="notice error" role="alert">Status zona tidak dapat diperiksa: {zoneCheck.error}</div>}
           <button type="submit" className="button-primary" disabled={busy}><Save size={16} />{busy ? 'Menyimpan…' : 'Simpan profil & lokasi'}</button>

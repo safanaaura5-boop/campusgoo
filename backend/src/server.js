@@ -15,7 +15,9 @@ const port = Number(process.env.PORT || 4000);
 const campus = { lat: -2.0705, lng: 106.078 };
 const campusPointWkt = 'POINT(106.078 -2.0705)';
 const paymentUploads = path.resolve(__dirname, '../uploads/payments');
+const deliveryUploads = path.resolve(__dirname, '../uploads/deliveries');
 fs.mkdirSync(paymentUploads, { recursive: true });
+fs.mkdirSync(deliveryUploads, { recursive: true });
 let lastGeocodeRequest = 0;
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const featureCollection = (rows) => ({
@@ -30,19 +32,28 @@ const featureCollection = (rows) => ({
 app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' }));
 app.use(express.json({ limit: '1mb' }));
 app.use('/uploads/payments', express.static(paymentUploads, { maxAge: '1h' }));
+app.use('/uploads/deliveries', express.static(deliveryUploads, { maxAge: '1h' }));
+
+const imageFileFilter = (label) => (req, file, callback) => {
+  const extension = path.extname(file.originalname).toLowerCase();
+  const validImage = ((extension === '.jpg' || extension === '.jpeg') && file.mimetype === 'image/jpeg')
+    || (extension === '.png' && file.mimetype === 'image/png');
+  callback(validImage ? null : new Error(`${label} harus berupa gambar JPG atau PNG.`), validImage);
+};
 
 const paymentUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
-  fileFilter: (req, file, callback) => {
-    const extension = path.extname(file.originalname).toLowerCase();
-    const validImage = (extension === '.jpg' || extension === '.jpeg') && file.mimetype === 'image/jpeg'
-      || extension === '.png' && file.mimetype === 'image/png';
-    callback(validImage ? null : new Error('Bukti pembayaran harus berupa gambar JPG atau PNG.'), validImage);
-  }
+  fileFilter: imageFileFilter('Bukti pembayaran')
 });
 
-async function validatePaymentImage(req, res, next) {
+const deliveryUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: imageFileFilter('Bukti pengantaran')
+});
+
+async function validateImageBuffer(req, res, next) {
   if (!req.file) return next();
   try {
     const signature = req.file.buffer.subarray(0, 8);
@@ -62,7 +73,8 @@ async function migrateDatabase() {
     orders: [
       ['total_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00'],
       ['admin_fee', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00'],
-      ['courier_earning', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00']
+      ['courier_earning', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00'],
+      ['delivery_proof_url', 'VARCHAR(512) NULL DEFAULT NULL']
     ],
     payments: [
       ['total_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00'],
@@ -339,7 +351,8 @@ app.get('/api/admin/orders', requireAuth, allow('admin'), asyncRoute(async (req,
   const [orders] = await pool.query(
     `SELECT o.order_id AS id, CONCAT('CG-', LPAD(o.order_id, 6, '0')) AS order_code,
       o.item_description, o.pickup_address, o.destination_address AS dropoff_address,
-      LOWER(o.order_status) AS status, o.created_at, customer.full_name AS customer_name,
+      LOWER(o.order_status) AS status, o.created_at, o.delivery_proof_url,
+      customer.full_name AS customer_name,
       courier.full_name AS courier_name, ps.service_name,
       p.payment_id, LOWER(p.payment_status) AS payment_status,
       LOWER(p.payment_method) AS payment_method, p.delivery_fee,
@@ -463,6 +476,7 @@ app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
       COALESCE(p.total_amount, p.delivery_fee, 0) AS total_amount,
       COALESCE(p.admin_fee, 0) AS admin_fee,
       COALESCE(p.courier_earning, 0) AS courier_earning, p.payment_proof_url,
+      o.delivery_proof_url,
       o.created_at, o.customer_id, o.courier_id, o.partner_service_id,
       c.full_name AS customer_name, crUser.full_name AS courier_name,
       ps.service_name,
@@ -576,7 +590,6 @@ app.get('/api/spatial/nearby', requireAuth, asyncRoute(async (req, res) => {
     ]
   );
 
-  // Hilangkan duplikasi jika satu akun terdaftar sebagai kurir sekaligus mitra
   const deduplicated = [];
   const seenUsers = new Set();
   for (const item of results) {
@@ -723,7 +736,7 @@ app.get('/api/orders/:id/route', requireAuth, asyncRoute(async (req, res) => {
   return res.json({ route: featureCollection(routes).features[0] });
 }));
 
-app.post('/api/orders', requireAuth, allow('customer'), paymentUpload.single('payment_proof'), validatePaymentImage, asyncRoute(async (req, res) => {
+app.post('/api/orders', requireAuth, allow('customer'), paymentUpload.single('payment_proof'), validateImageBuffer, asyncRoute(async (req, res) => {
   const {
     pickup_address,
     destination_address,
@@ -1096,7 +1109,7 @@ app.patch('/api/orders/:id/assign', requireAuth, allow('admin'), asyncRoute(asyn
   return res.json({ message: 'Kurir berhasil ditugaskan.' });
 }));
 
-app.patch('/api/orders/:id/status', requireAuth, allow('courier', 'admin'), asyncRoute(async (req, res) => {
+app.patch('/api/orders/:id/status', requireAuth, allow('courier', 'admin'), deliveryUpload.single('delivery_proof'), validateImageBuffer, asyncRoute(async (req, res) => {
   const statusMap = {
     picked_up: 'PICKED_UP',
     delivered: 'DELIVERED',
@@ -1107,12 +1120,14 @@ app.patch('/api/orders/:id/status', requireAuth, allow('courier', 'admin'), asyn
   const status = statusMap[normalizedStatus];
   if (!status) return res.status(400).json({ message: 'Status pesanan tidak valid.' });
   const connection = await pool.getConnection();
+  let deliveryProofPath = null;
+  let deliveryProofUrl = null;
   try {
     await connection.beginTransaction();
     const scope = req.user.role === 'courier' ? 'AND courier_id = (SELECT courier_id FROM couriers WHERE user_id = ?)' : '';
     const params = req.user.role === 'courier' ? [req.params.id, req.user.id] : [req.params.id];
     const [orders] = await connection.execute(
-      `SELECT courier_id, order_status FROM orders WHERE order_id = ? ${scope} FOR UPDATE`,
+      `SELECT courier_id, order_status, delivery_proof_url FROM orders WHERE order_id = ? ${scope} FOR UPDATE`,
       params
     );
     if (!orders[0]) {
@@ -1129,16 +1144,35 @@ app.patch('/api/orders/:id/status', requireAuth, allow('courier', 'admin'), asyn
       await connection.rollback();
       return res.status(409).json({ message: 'Perubahan status pesanan tidak sesuai urutan.' });
     }
+    const requiresDeliveryProof = req.user.role === 'courier' && ['DELIVERED', 'COMPLETED'].includes(status);
+    if (requiresDeliveryProof && !req.file && !orders[0].delivery_proof_url) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'Unggah foto bukti barang sudah diantar (JPG/PNG) terlebih dahulu.' });
+    }
+    if (req.file) {
+      const extension = req.file.mimetype === 'image/png' ? '.png' : '.jpg';
+      const filename = `${Date.now()}-${crypto.randomBytes(12).toString('hex')}${extension}`;
+      deliveryProofPath = path.join(deliveryUploads, filename);
+      deliveryProofUrl = `/uploads/deliveries/${filename}`;
+      await fs.promises.writeFile(deliveryProofPath, req.file.buffer, { flag: 'wx' });
+    }
     if (orders[0].courier_id) {
       await connection.execute(
         'SELECT courier_id FROM couriers WHERE courier_id = ? FOR UPDATE',
         [orders[0].courier_id]
       );
     }
-    await connection.execute(
-      'UPDATE orders SET order_status = ? WHERE order_id = ?',
-      [status, req.params.id]
-    );
+    if (deliveryProofUrl) {
+      await connection.execute(
+        'UPDATE orders SET order_status = ?, delivery_proof_url = ? WHERE order_id = ?',
+        [status, deliveryProofUrl, req.params.id]
+      );
+    } else {
+      await connection.execute(
+        'UPDATE orders SET order_status = ? WHERE order_id = ?',
+        [status, req.params.id]
+      );
+    }
     if (orders[0].courier_id && ['DELIVERED', 'COMPLETED', 'CANCELLED'].includes(status)) {
       const [[active]] = await connection.execute(
         "SELECT COUNT(*) AS count FROM orders WHERE courier_id = ? AND order_status IN ('ACCEPTED', 'ASSIGNED', 'PICKED_UP')",
@@ -1152,6 +1186,13 @@ app.patch('/api/orders/:id/status', requireAuth, allow('courier', 'admin'), asyn
     await connection.commit();
   } catch (error) {
     await connection.rollback();
+    if (deliveryProofPath) {
+      try {
+        await fs.promises.unlink(deliveryProofPath);
+      } catch (cleanupError) {
+        console.error('Gagal membersihkan bukti pengantaran yang tidak tersimpan:', cleanupError);
+      }
+    }
     throw error;
   } finally {
     connection.release();
@@ -1617,9 +1658,12 @@ app.use((error, req, res, next) => {
   console.error(error);
   if (error instanceof multer.MulterError) {
     const status = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
-    return res.status(status).json({ message: status === 413 ? 'Ukuran bukti pembayaran maksimal 5 MB.' : 'File bukti pembayaran tidak valid.' });
+    return res.status(status).json({ message: status === 413 ? 'Ukuran file gambar maksimal 5 MB.' : 'File gambar tidak valid.' });
   }
-  if (error.message === 'Bukti pembayaran harus berupa gambar JPG atau PNG.') {
+  if (
+    error.message === 'Bukti pembayaran harus berupa gambar JPG atau PNG.' ||
+    error.message === 'Bukti pengantaran harus berupa gambar JPG atau PNG.'
+  ) {
     return res.status(400).json({ message: error.message });
   }
   if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: 'Data sudah terdaftar.' });

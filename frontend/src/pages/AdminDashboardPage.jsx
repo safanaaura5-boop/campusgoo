@@ -3,11 +3,16 @@ import {
   BadgeCheck,
   BarChart3,
   CircleDollarSign,
+  Eye,
+  EyeOff,
   MapPinned,
   PackageCheck,
   Printer,
   RefreshCw,
   Route,
+  Star,
+  UserCheck,
+  UserX,
   Users
 } from 'lucide-react';
 import { apiRequest } from '../api.js';
@@ -18,6 +23,7 @@ import StatusBadge from '../components/StatusBadge.jsx';
 import { formatRupiah } from '../utils/formatters.js';
 
 const statusNames = { pending: 'Menunggu', approved: 'Disetujui', rejected: 'Ditolak' };
+const roleLabels = { customer: 'Pelanggan', courier: 'Kurir', admin: 'Admin' };
 const activeStatus = ['pending', 'accepted', 'assigned', 'picked_up'];
 const tabs = [
   { id: 'overview', label: 'Ringkasan & Peta', icon: MapPinned },
@@ -25,6 +31,8 @@ const tabs = [
   { id: 'orders', label: 'Pesanan', icon: PackageCheck },
   { id: 'payments', label: 'Pembayaran', icon: CircleDollarSign },
   { id: 'routes', label: 'Rute', icon: Route },
+  { id: 'users', label: 'Pengguna', icon: Users },
+  { id: 'ratings', label: 'Ulasan', icon: Star },
   { id: 'sales', label: 'Omzet & Laporan', icon: BarChart3 }
 ];
 
@@ -38,6 +46,10 @@ export default function AdminDashboardPage() {
   const [partners, setPartners] = useState([]);
   const [orders, setOrders] = useState([]);
   const [payments, setPayments] = useState([]);
+  const [couriers, setCouriers] = useState([]);
+  const [usersList, setUsersList] = useState([]);
+  const [ratingsList, setRatingsList] = useState([]);
+  const [selectedCouriers, setSelectedCouriers] = useState({});
   const [routeEdits, setRouteEdits] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -45,12 +57,24 @@ export default function AdminDashboardPage() {
   const [savingId, setSavingId] = useState(null);
 
   const load = useCallback(async () => {
-    const [overviewResult, routeResult, partnerResult, orderResult, paymentResult] = await Promise.all([
+    const [
+      overviewResult,
+      routeResult,
+      partnerResult,
+      orderResult,
+      paymentResult,
+      courierResult,
+      userResult,
+      ratingResult
+    ] = await Promise.all([
       apiRequest('/admin/overview'),
       apiRequest('/admin/routes'),
       apiRequest('/admin/partners'),
       apiRequest('/admin/orders'),
-      apiRequest('/admin/payments')
+      apiRequest('/admin/payments'),
+      apiRequest('/couriers'),
+      apiRequest('/admin/users'),
+      apiRequest('/admin/ratings')
     ]);
     setOverview(overviewResult.overview);
     setLocations(overviewResult.locations);
@@ -68,6 +92,9 @@ export default function AdminDashboardPage() {
     setPartners(uniquePartners);
     setOrders(orderResult.orders);
     setPayments(paymentResult.payments);
+    setCouriers(courierResult.couriers);
+    setUsersList(userResult.users);
+    setRatingsList(ratingResult.ratings);
     setRouteEdits((current) => {
       const next = { ...current };
       routeResult.routes.forEach((route) => {
@@ -99,6 +126,11 @@ export default function AdminDashboardPage() {
     refresh();
     return () => { active = false; window.clearTimeout(timer); };
   }, [load]);
+
+  const availableCouriers = useMemo(
+    () => couriers.filter((c) => c.availability_status === 'AVAILABLE'),
+    [couriers]
+  );
 
   const mapMarkers = useMemo(() => {
     const seen = new Set();
@@ -168,6 +200,29 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const assignCourierToOrder = async (order) => {
+    const courierId = Number(selectedCouriers[order.id] || availableCouriers[0]?.id || 0);
+    if (!courierId) {
+      setError('Pilih kurir yang tersedia terlebih dahulu.');
+      return;
+    }
+    setSavingId(`assign-${order.id}`);
+    setError('');
+    setMessage('');
+    try {
+      await apiRequest(`/orders/${order.id}/assign`, {
+        method: 'PATCH',
+        body: JSON.stringify({ courier_id: courierId })
+      });
+      await load();
+      setMessage(`Kurir berhasil ditugaskan untuk pesanan ${order.order_code}.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   const updatePayment = async (payment, status) => {
     setSavingId(`payment-${payment.id}`);
     setError('');
@@ -206,10 +261,48 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const toggleUserActive = async (targetUser) => {
+    const nextActive = !Boolean(targetUser.is_active);
+    setSavingId(`user-${targetUser.id}`);
+    setError('');
+    setMessage('');
+    try {
+      await apiRequest(`/admin/users/${targetUser.id}/active`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: nextActive })
+      });
+      await load();
+      setMessage(`Akun ${targetUser.name} berhasil ${nextActive ? 'diaktifkan' : 'dinonaktifkan'}.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const toggleRatingVisibility = async (rating) => {
+    const nextVisible = !Boolean(rating.is_visible);
+    setSavingId(`rating-${rating.id}`);
+    setError('');
+    setMessage('');
+    try {
+      await apiRequest(`/admin/ratings/${rating.id}/visibility`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_visible: nextVisible })
+      });
+      await load();
+      setMessage(`Ulasan pesanan ${rating.order_code} ${nextVisible ? 'ditampilkan' : 'disembunyikan'}.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   if (loading) return <div className="app-loading">Memuat dashboard Admin…</div>;
 
   const stats = overview ? [
-    { label: 'Pengguna aktif', value: overview.customers, icon: Users, tab: 'overview' },
+    { label: 'Pengguna aktif', value: overview.customers, icon: Users, tab: 'users' },
     { label: 'Mitra terdaftar', value: overview.partners, icon: BadgeCheck, tab: 'partners' },
     { label: 'Total pesanan', value: overview.orders, icon: MapPinned, tab: 'orders' },
     { label: 'Pesanan aktif', value: overview.active_orders, icon: PackageCheck, tab: 'orders' },
@@ -322,10 +415,54 @@ export default function AdminDashboardPage() {
         <section className="panel admin-table-panel">
           <div className="section-heading">
             <span className="section-icon"><MapPinned size={20} /></span>
-            <div><h2>Monitoring seluruh pesanan</h2><p>Status order dan pembayaran dari tabel orders/payments.</p></div>
+            <div><h2>Monitoring seluruh pesanan</h2><p>Status order, pembayaran, bukti pengantaran, dan penugasan kurir manual.</p></div>
           </div>
-          <div className="table-wrap"><table><thead><tr><th>Order</th><th>Pelanggan / kurir</th><th>Layanan</th><th>Status</th><th>Pembayaran</th><th>Total / admin / kurir</th><th>Bukti</th></tr></thead>
-            <tbody>{orders.map((order) => <tr key={order.id}><td><strong>{order.order_code}</strong><small>{order.item_description}</small></td><td>{order.customer_name}<small>{order.courier_name || 'Kurir belum menerima'}</small></td><td>{order.service_name || 'Umum'}</td><td><StatusBadge status={order.status} /></td><td><StatusBadge status={(order.payment_status || 'pending').toUpperCase()} kind="payment" /></td><td>{formatRupiah(order.total_amount || order.delivery_fee)}<small>Admin {formatRupiah(order.admin_fee)} · kurir {formatRupiah(order.courier_earning)}</small></td><td>{order.payment_proof_url ? <a className="payment-proof-link" href={order.payment_proof_url} target="_blank" rel="noreferrer">Lihat foto</a> : '—'}</td></tr>)}</tbody>
+          <div className="table-wrap"><table><thead><tr><th>Order</th><th>Pelanggan / kurir</th><th>Layanan</th><th>Status</th><th>Pembayaran</th><th>Total / admin / kurir</th><th>Bukti</th><th>Penugasan Kurir</th></tr></thead>
+            <tbody>{orders.map((order) => (
+              <tr key={order.id}>
+                <td><strong>{order.order_code}</strong><small>{order.item_description}</small></td>
+                <td>{order.customer_name}<small>{order.courier_name || 'Kurir belum menerima'}</small></td>
+                <td>{order.service_name || 'Umum'}</td>
+                <td><StatusBadge status={order.status} /></td>
+                <td><StatusBadge status={(order.payment_status || 'pending').toUpperCase()} kind="payment" /></td>
+                <td>{formatRupiah(order.total_amount || order.delivery_fee)}<small>Admin {formatRupiah(order.admin_fee)} · kurir {formatRupiah(order.courier_earning)}</small></td>
+                <td>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    {order.payment_proof_url && <a className="payment-proof-link" href={order.payment_proof_url} target="_blank" rel="noreferrer">Bukti bayar</a>}
+                    {order.delivery_proof_url && <a className="payment-proof-link" href={order.delivery_proof_url} target="_blank" rel="noreferrer">Bukti antar</a>}
+                    {!order.payment_proof_url && !order.delivery_proof_url && '—'}
+                  </div>
+                </td>
+                <td>
+                  {order.status === 'pending' ? (
+                    availableCouriers.length ? (
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <select
+                          aria-label={`Pilih kurir untuk ${order.order_code}`}
+                          value={selectedCouriers[order.id] ?? String(availableCouriers[0].id)}
+                          disabled={savingId === `assign-${order.id}`}
+                          onChange={(event) => setSelectedCouriers((prev) => ({ ...prev, [order.id]: event.target.value }))}
+                        >
+                          {availableCouriers.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}{c.rating != null ? ` (★ ${Number(c.rating).toFixed(1)})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="button-secondary compact"
+                          disabled={savingId === `assign-${order.id}`}
+                          onClick={() => assignCourierToOrder(order)}
+                        >
+                          Tugaskan
+                        </button>
+                      </div>
+                    ) : <small>Tidak ada kurir tersedia</small>
+                  ) : '—'}
+                </td>
+              </tr>
+            ))}</tbody>
           </table></div>
         </section>
       )}
@@ -351,6 +488,111 @@ export default function AdminDashboardPage() {
           <div className="table-wrap"><table><thead><tr><th>Order / status</th><th>Geometri</th><th>Jarak (meter)</th><th>Durasi (detik)</th><th>Aksi</th></tr></thead>
             <tbody>{routes.map((route) => <tr key={route.id}><td>{route.order_code}<small>{route.order_status}</small></td><td><code className="route-geometry">{route.route_path_wkt}</code></td><td><input type="number" min="0" value={routeEdits[route.id]?.distance_meters ?? ''} onChange={(event) => setRouteEdits((current) => ({ ...current, [route.id]: { ...current[route.id], distance_meters: event.target.value } }))} aria-label={`Jarak rute ${route.order_code} dalam meter`} /></td><td><input type="number" min="0" value={routeEdits[route.id]?.duration_seconds ?? ''} onChange={(event) => setRouteEdits((current) => ({ ...current, [route.id]: { ...current[route.id], duration_seconds: event.target.value } }))} aria-label={`Durasi rute ${route.order_code} dalam detik`} /></td><td><button className="button-secondary compact" disabled={savingId === `route-${route.id}`} onClick={() => saveRoute(route)}>Simpan</button></td></tr>)}</tbody>
           </table></div>
+        </section>
+      )}
+
+      {activeTab === 'users' && (
+        <section className="panel admin-table-panel">
+          <div className="section-heading">
+            <span className="section-icon"><Users size={20} /></span>
+            <div><h2>Kelola akun pengguna</h2><p>Total {usersList.length} akun terdaftar di sistem.</p></div>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Nama</th>
+                  <th>Email & Telepon</th>
+                  <th>Peran</th>
+                  <th>Status Akun</th>
+                  <th>Terdaftar</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody>
+                {usersList.map((item) => {
+                  const isActive = Boolean(item.is_active);
+                  const isSelf = item.id === user.id;
+                  return (
+                    <tr key={item.id}>
+                      <td><strong>{item.name}</strong><small>ID #{item.id}</small></td>
+                      <td>{item.email}<small>{item.phone || '—'}</small></td>
+                      <td>{roleLabels[item.role] || item.role}</td>
+                      <td>{isActive ? 'Aktif' : 'Nonaktif'}</td>
+                      <td>{item.created_at ? new Date(item.created_at).toLocaleDateString('id-ID') : '—'}</td>
+                      <td>
+                        {isSelf ? (
+                          <small>Akun Anda</small>
+                        ) : (
+                          <button
+                            type="button"
+                            className={isActive ? 'button-danger compact' : 'button-secondary compact'}
+                            disabled={savingId === `user-${item.id}`}
+                            onClick={() => toggleUserActive(item)}
+                          >
+                            {isActive ? <><UserX size={14} /> Nonaktifkan</> : <><UserCheck size={14} /> Aktifkan</>}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'ratings' && (
+        <section className="panel admin-table-panel">
+          <div className="section-heading">
+            <span className="section-icon"><Star size={20} /></span>
+            <div><h2>Moderasi ulasan & rating</h2><p>Total {ratingsList.length} ulasan pelanggan.</p></div>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Order</th>
+                  <th>Pelanggan</th>
+                  <th>Kurir</th>
+                  <th>Skor</th>
+                  <th>Ulasan</th>
+                  <th>Status</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ratingsList.length ? ratingsList.map((rating) => {
+                  const visible = Boolean(rating.is_visible);
+                  return (
+                    <tr key={rating.id}>
+                      <td><strong>{rating.order_code}</strong><small>{rating.created_at ? new Date(rating.created_at).toLocaleDateString('id-ID') : ''}</small></td>
+                      <td>{rating.customer_name}</td>
+                      <td>{rating.courier_name || '—'}</td>
+                      <td><strong>★ {rating.score} / 5</strong></td>
+                      <td>{rating.comment || <small>Tanpa komentar</small>}</td>
+                      <td>{visible ? 'Ditampilkan' : 'Disembunyikan'}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className={visible ? 'button-secondary compact' : 'button-primary compact'}
+                          disabled={savingId === `rating-${rating.id}`}
+                          onClick={() => toggleRatingVisibility(rating)}
+                        >
+                          {visible ? <><EyeOff size={14} /> Sembunyikan</> : <><Eye size={14} /> Tampilkan</>}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                }) : (
+                  <tr>
+                    <td colSpan={7} style={{ textAlign: 'center' }}>Belum ada ulasan dari pelanggan.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
 
