@@ -7,14 +7,19 @@ import {
   CreditCard,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
+  Image as ImageIcon,
   MapPin,
   Package,
   Printer,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Star,
   Store,
   Users,
+  X,
   XCircle
 } from 'lucide-react';
 import { apiRequest } from '../api.js';
@@ -57,11 +62,13 @@ export default function AdminDashboardPage() {
   const [orders, setOrders] = useState([]);
   const [payments, setPayments] = useState([]);
   const [couriers, setCouriers] = useState([]);
+  const [ratings, setRatings] = useState([]);
+  const [spatialLocations, setSpatialLocations] = useState([]);
   const [zones, setZones] = useState(null);
 
-  // Filter tanggal untuk tab Laporan Omzet & Penjualan
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [previewProof, setPreviewProof] = useState(null);
 
   const [assignCourierByOrder, setAssignCourierByOrder] = useState({});
   const [loading, setLoading] = useState(true);
@@ -72,25 +79,24 @@ export default function AdminDashboardPage() {
   const loadAdminData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [usersRes, partnersRes, ordersRes, paymentsRes, couriersRes, zonesRes] = await Promise.all([
+      const [usersRes, partnersRes, ordersRes, paymentsRes, couriersRes, ratingsRes, overviewRes] = await Promise.all([
         apiRequest('/admin/users').catch(() => ({ users: [] })),
-        apiRequest('/admin/partners')
-          .catch(() => apiRequest('/partner/services?include_unverified=1'))
-          .catch(() => ({ partners: [], services: [] })),
-        apiRequest('/admin/orders')
-          .catch(() => apiRequest('/orders'))
-          .catch(() => ({ orders: [] })),
+        apiRequest('/admin/partners').catch(() => ({ partners: [] })),
+        apiRequest('/admin/orders').catch(() => ({ orders: [] })),
         apiRequest('/admin/payments').catch(() => ({ payments: [] })),
         apiRequest('/couriers').catch(() => ({ couriers: [] })),
-        apiRequest('/spatial/zones').catch(() => ({ zones: null }))
+        apiRequest('/admin/ratings').catch(() => ({ ratings: [] })),
+        apiRequest('/admin/overview').catch(() => ({ locations: [], zones: null }))
       ]);
 
       setUsers(usersRes.users || []);
-      setPartners(partnersRes.partners || partnersRes.services || []);
+      setPartners(partnersRes.partners || []);
       setOrders(ordersRes.orders || []);
       setPayments(paymentsRes.payments || []);
       setCouriers(couriersRes.couriers || []);
-      setZones(zonesRes.zones || null);
+      setRatings(ratingsRes.ratings || []);
+      setSpatialLocations(overviewRes.locations || []);
+      setZones(overviewRes.zones || null);
       if (!silent) setError('');
     } catch (requestError) {
       if (!silent) setError(requestError.message);
@@ -105,37 +111,61 @@ export default function AdminDashboardPage() {
     return () => clearInterval(interval);
   }, [loadAdminData]);
 
-  // Gabungkan transaksi lunas dari endpoint /admin/payments atau fallback dari /orders
+  const orderById = useMemo(() => {
+    const map = new Map();
+    for (const ord of orders) {
+      map.set(Number(ord.id), ord);
+    }
+    return map;
+  }, [orders]);
+
   const allPaidTransactions = useMemo(() => {
-    const sourceList = payments.length > 0 ? payments : orders;
-    return sourceList
-      .filter((item) => {
-        const payStatus = String(item.payment_status || item.status || '').toLowerCase();
-        const orderStatus = String(item.order_status || item.status || '').toLowerCase();
-        return payStatus === 'paid' || orderStatus === 'completed' || orderStatus === 'delivered';
-      })
-      .map((item) => {
-        const gross = Number(item.total_amount ?? item.delivery_fee ?? item.total_price ?? 0);
-        const adminFee = item.admin_fee != null ? Number(item.admin_fee) : Math.round(gross * 0.1);
-        const courierNet = item.courier_earning != null ? Number(item.courier_earning) : Math.max(0, gross - adminFee);
-        const rawDate = item.paid_at || item.created_at || item.order_created_at || '';
+    if (payments.length > 0) {
+      return payments
+        .filter((pay) => String(pay.status || '').toLowerCase() === 'paid')
+        .map((pay) => {
+          const linkedOrder = orderById.get(Number(pay.order_id));
+          const gross = Number(pay.total_amount ?? pay.amount ?? 0);
+          const adminFee = pay.admin_fee != null ? Number(pay.admin_fee) : Math.round(gross * 0.1);
+          const courierNet = pay.courier_earning != null ? Number(pay.courier_earning) : Math.max(0, gross - adminFee);
+          return {
+            id: pay.id,
+            order_id: pay.order_id,
+            order_code: pay.order_code || linkedOrder?.order_code || `CG-${String(pay.order_id).padStart(6, '0')}`,
+            customer_name: pay.customer_name || linkedOrder?.customer_name || 'Pelanggan',
+            courier_name: linkedOrder?.courier_name || '—',
+            service_name: linkedOrder?.service_name || 'Reguler',
+            payment_method: String(pay.method || linkedOrder?.payment_method || 'CASH').toUpperCase(),
+            transaction_date: pay.paid_at || pay.created_at || linkedOrder?.created_at || '',
+            gross_amount: gross,
+            admin_fee: adminFee,
+            courier_earning: courierNet
+          };
+        });
+    }
+
+    return orders
+      .filter((ord) => String(ord.payment_status || '').toLowerCase() === 'paid')
+      .map((ord) => {
+        const gross = Number(ord.total_amount ?? ord.delivery_fee ?? 0);
+        const adminFee = ord.admin_fee != null ? Number(ord.admin_fee) : Math.round(gross * 0.1);
+        const courierNet = ord.courier_earning != null ? Number(ord.courier_earning) : Math.max(0, gross - adminFee);
         return {
-          id: item.payment_id || item.order_id || item.id,
-          order_code: item.order_code || `CG-${String(item.order_id || item.id || '').padStart(6, '0')}`,
-          customer_name: item.customer_name || 'Pelanggan',
-          courier_name: item.courier_name || '—',
-          service_name: item.service_name || 'Reguler',
-          payment_method: String(item.payment_method || 'CASH').toUpperCase(),
-          payment_status: String(item.payment_status || 'PAID').toUpperCase(),
-          transaction_date: rawDate,
+          id: ord.payment_id || ord.id,
+          order_id: ord.id,
+          order_code: ord.order_code,
+          customer_name: ord.customer_name || 'Pelanggan',
+          courier_name: ord.courier_name || '—',
+          service_name: ord.service_name || 'Reguler',
+          payment_method: String(ord.payment_method || 'CASH').toUpperCase(),
+          transaction_date: ord.created_at || '',
           gross_amount: gross,
           admin_fee: adminFee,
           courier_earning: courierNet
         };
       });
-  }, [payments, orders]);
+  }, [payments, orders, orderById]);
 
-  // Terapkan filter rentang tanggal (Dari Tanggal - Sampai Tanggal)
   const filteredTransactions = useMemo(() => {
     return allPaidTransactions.filter((trx) => {
       if (!startDate && !endDate) return true;
@@ -149,7 +179,6 @@ export default function AdminDashboardPage() {
     });
   }, [allPaidTransactions, startDate, endDate]);
 
-  // Hitung rekapitulasi omzet kotor, biaya admin 10%, pendapatan kurir, dan metode bayar
   const salesSummary = useMemo(() => {
     let grossTotal = 0;
     let adminTotal = 0;
@@ -277,16 +306,16 @@ export default function AdminDashboardPage() {
     window.print();
   };
 
-  const handleVerifyPartner = async (partnerId, status) => {
+  const handleVerifyPartner = async (partnerUserId, verificationStatus) => {
     if (busyAction) return;
     setBusyAction(true);
     setError('');
     try {
-      await apiRequest(`/admin/partners/${partnerId}/verify`, {
+      const res = await apiRequest(`/admin/partners/${partnerUserId}/verification`, {
         method: 'PATCH',
-        body: JSON.stringify({ verification_status: status })
+        body: JSON.stringify({ verification_status: verificationStatus })
       });
-      setMessage(`Status verifikasi mitra diperbarui menjadi ${status}.`);
+      setMessage(res.message || `Status verifikasi mitra diperbarui menjadi ${verificationStatus.toUpperCase()}.`);
       await loadAdminData(true);
     } catch (requestError) {
       setError(requestError.message);
@@ -300,11 +329,11 @@ export default function AdminDashboardPage() {
     setBusyAction(true);
     setError('');
     try {
-      await apiRequest(`/admin/payments/${paymentId}/verify`, {
+      const res = await apiRequest(`/admin/payments/${paymentId}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ payment_status: status })
+        body: JSON.stringify({ status })
       });
-      setMessage(`Status pembayaran diperbarui menjadi ${status}.`);
+      setMessage(res.message || `Status pembayaran diperbarui menjadi ${status}.`);
       await loadAdminData(true);
     } catch (requestError) {
       setError(requestError.message);
@@ -319,11 +348,11 @@ export default function AdminDashboardPage() {
     setBusyAction(true);
     setError('');
     try {
-      await apiRequest(`/admin/orders/${orderId}/assign`, {
+      const res = await apiRequest(`/orders/${orderId}/assign`, {
         method: 'PATCH',
         body: JSON.stringify({ courier_id: Number(courierId) })
       });
-      setMessage('Kurir berhasil ditugaskan ke pesanan.');
+      setMessage(res.message || 'Kurir berhasil ditugaskan ke pesanan.');
       await loadAdminData(true);
     } catch (requestError) {
       setError(requestError.message);
@@ -337,11 +366,29 @@ export default function AdminDashboardPage() {
     setBusyAction(true);
     setError('');
     try {
-      await apiRequest(`/admin/users/${user.id || user.user_id}/status`, {
+      const res = await apiRequest(`/admin/users/${user.id}/active`, {
         method: 'PATCH',
-        body: JSON.stringify({ is_active: !user.is_active })
+        body: JSON.stringify({ is_active: !Boolean(user.is_active) })
       });
-      setMessage('Status akun pengguna diperbarui.');
+      setMessage(res.message || 'Status akun pengguna diperbarui.');
+      await loadAdminData(true);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleToggleRatingVisibility = async (rating) => {
+    if (busyAction) return;
+    setBusyAction(true);
+    setError('');
+    try {
+      const res = await apiRequest(`/admin/ratings/${rating.id}/visibility`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_visible: !Boolean(rating.is_visible) })
+      });
+      setMessage(res.message || 'Visibilitas ulasan pelanggan diperbarui.');
       await loadAdminData(true);
     } catch (requestError) {
       setError(requestError.message);
@@ -351,16 +398,16 @@ export default function AdminDashboardPage() {
   };
 
   const mapCouriers = useMemo(() => {
-    return couriers
-      .filter((c) => c.location_lat != null && c.location_lng != null)
-      .map((c) => ({
-        courier_id: c.courier_id || c.id,
-        full_name: `${c.full_name} (${c.availability_status})`,
-        current_location: { lat: Number(c.location_lat), lng: Number(c.location_lng) },
-        vehicle_type: c.vehicle_type || 'MOTORCYCLE',
+    return spatialLocations
+      .filter((loc) => loc.spatial_type === 'courier' && loc.location_lat != null && loc.location_lng != null)
+      .map((loc) => ({
+        courier_id: loc.feature_id,
+        full_name: loc.label,
+        current_location: { lat: Number(loc.location_lat), lng: Number(loc.location_lng) },
+        vehicle_type: 'MOTORCYCLE',
         marker_type: 'courier'
       }));
-  }, [couriers]);
+  }, [spatialLocations]);
 
   if (loading) return <div className="app-loading">Memuat dashboard administrator CampusGo…</div>;
 
@@ -370,7 +417,7 @@ export default function AdminDashboardPage() {
         <div>
           <span className="eyebrow">Panel Kontrol Administrator</span>
           <h1>Dashboard manajemen & keuangan CampusGo</h1>
-          <p>Kelola pengguna, verifikasi mitra, monitoring pesanan & peta spasial, serta cetak laporan omzet bersih.</p>
+          <p>Kelola pengguna, verifikasi mitra, monitoring pesanan & bukti antar kurir, serta cetak laporan omzet bersih.</p>
         </div>
         <div className="activity-header-actions">
           <button type="button" className="button-secondary compact" onClick={() => loadAdminData(false)}>
@@ -382,7 +429,6 @@ export default function AdminDashboardPage() {
       {error && <div className="notice error no-print" role="alert">{error}</div>}
       {message && <div className="notice no-print" role="status">{message}</div>}
 
-      {/* Tab Navigasi Admin (disembunyikan saat print) */}
       <div className="no-print" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
         <button
           type="button"
@@ -396,7 +442,7 @@ export default function AdminDashboardPage() {
           className={activeTab === 'orders' ? 'button-primary compact' : 'button-secondary compact'}
           onClick={() => setActiveTab('orders')}
         >
-          <Package size={14} /> Pesanan & Peta ({orders.length})
+          <Package size={14} /> Pesanan & Bukti Antar ({orders.length})
         </button>
         <button
           type="button"
@@ -417,16 +463,12 @@ export default function AdminDashboardPage() {
           className={activeTab === 'users' ? 'button-primary compact' : 'button-secondary compact'}
           onClick={() => setActiveTab('users')}
         >
-          <Users size={14} /> Pengguna ({users.length})
+          <Users size={14} /> Pengguna & Ulasan ({users.length})
         </button>
       </div>
 
-      {/* =================================================================
-          TAB 1: LAPORAN OMZET & PENJUALAN (FILTER TANGGAL, CSV, CLEAN PRINT)
-         ================================================================= */}
       {activeTab === 'sales' && (
         <section className="panel">
-          {/* Toolbar Filter & Ekspor (tidak ikut tercetak) */}
           <div className="admin-report-toolbar no-print">
             <div className="admin-report-filters">
               <label className="admin-date-field" htmlFor="filter-start-date">
@@ -509,7 +551,6 @@ export default function AdminDashboardPage() {
             </div>
           </div>
 
-          {/* AREA BERSIH YANG DICETAK OLEH @media print */}
           <div id="printable-sales-report" className="print-report-sheet">
             <div className="print-letterhead">
               <div className="print-letterhead-brand">
@@ -601,7 +642,6 @@ export default function AdminDashboardPage() {
               </table>
             </div>
 
-            {/* Blok Tanda Tangan (hanya muncul saat dicetak) */}
             <div className="print-signature-block">
               <div className="print-signature-box">
                 <div>Pangkalpinang, {new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })}</div>
@@ -614,9 +654,6 @@ export default function AdminDashboardPage() {
         </section>
       )}
 
-      {/* =================================================================
-          TAB 2: MONITORING PESANAN & PETA SPASIAL
-         ================================================================= */}
       {activeTab === 'orders' && (
         <div className="courier-columns no-print">
           <section className="panel">
@@ -624,19 +661,18 @@ export default function AdminDashboardPage() {
               <span className="section-icon"><Package size={20} /></span>
               <div>
                 <h2>Daftar seluruh pesanan ({orders.length})</h2>
-                <p>Pantau status pengantaran dan tugaskan kurir secara manual bila diperlukan.</p>
+                <p>Pantau status pengantaran, periksa foto bukti barang tiba dari kurir, dan tugaskan kurir manual.</p>
               </div>
             </div>
 
             <div className="nearby-order-list">
               {orders.map((order) => {
-                const orderId = order.id || order.order_id;
-                const statusLower = String(order.status || order.order_status || '').toLowerCase();
+                const statusLower = String(order.status || '').toLowerCase();
                 return (
-                  <article key={orderId} className="nearby-order-card">
+                  <article key={order.id} className="nearby-order-card">
                     <div className="activity-card-head">
                       <div>
-                        <strong>{order.order_code || `CG-${String(orderId).padStart(6, '0')}`}</strong>
+                        <strong>{order.order_code}</strong>
                         <small style={{ display: 'block', color: '#475569' }}>
                           Pelanggan: {order.customer_name} {order.courier_name ? `· Kurir: ${order.courier_name}` : ''}
                         </small>
@@ -646,27 +682,71 @@ export default function AdminDashboardPage() {
 
                     <p style={{ margin: '5px 0', fontSize: '0.88rem' }}>{order.item_description}</p>
                     <small style={{ display: 'block', color: '#475569' }}>
-                      {order.pickup_address} → {order.dropoff_address || order.destination_address}
+                      {order.pickup_address} → {order.dropoff_address}
                     </small>
+                    <small style={{ display: 'block', color: '#334155', marginTop: '4px' }}>
+                      Tarif: <strong>{formatRupiah(order.total_amount || order.delivery_fee)}</strong> · Pembayaran:{' '}
+                      <strong>{String(order.payment_method || 'CASH').toUpperCase()}</strong> ({String(order.payment_status || 'PENDING').toUpperCase()})
+                    </small>
+
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px', alignItems: 'center' }}>
+                      {order.delivery_proof_url ? (
+                        <button
+                          type="button"
+                          className="button-primary compact"
+                          onClick={() =>
+                            setPreviewProof({
+                              title: `Bukti Barang Diantar · ${order.order_code}`,
+                              subtitle: `Kurir: ${order.courier_name || '—'} · Tujuan: ${order.dropoff_address}`,
+                              url: order.delivery_proof_url
+                            })
+                          }
+                        >
+                          <CheckCircle2 size={13} /> Lihat Bukti Barang Diantar
+                        </button>
+                      ) : (
+                        ['delivered', 'completed'].includes(statusLower) && (
+                          <small style={{ color: '#b45309', fontWeight: 600 }}>
+                            Belum ada foto bukti pengantaran
+                          </small>
+                        )
+                      )}
+
+                      {order.payment_proof_url && (
+                        <button
+                          type="button"
+                          className="button-secondary compact"
+                          onClick={() =>
+                            setPreviewProof({
+                              title: `Bukti Pembayaran · ${order.order_code}`,
+                              subtitle: `Pelanggan: ${order.customer_name} · Metode: ${String(order.payment_method || '').toUpperCase()}`,
+                              url: order.payment_proof_url
+                            })
+                          }
+                        >
+                          <ImageIcon size={13} /> Lihat Bukti Bayar
+                        </button>
+                      )}
+                    </div>
 
                     {statusLower === 'pending' && couriers.length > 0 && (
                       <div style={{ display: 'flex', gap: '8px', marginTop: '8px', flexWrap: 'wrap' }}>
                         <select
-                          value={assignCourierByOrder[orderId] || ''}
-                          onChange={(e) => setAssignCourierByOrder((prev) => ({ ...prev, [orderId]: e.target.value }))}
+                          value={assignCourierByOrder[order.id] || ''}
+                          onChange={(e) => setAssignCourierByOrder((prev) => ({ ...prev, [order.id]: e.target.value }))}
                         >
                           <option value="">-- Pilih Kurir --</option>
                           {couriers.map((c) => (
-                            <option key={c.courier_id || c.id} value={c.courier_id || c.id}>
-                              {c.full_name} ({c.availability_status})
+                            <option key={c.id} value={c.id}>
+                              {c.name} ({c.availability_status})
                             </option>
                           ))}
                         </select>
                         <button
                           type="button"
                           className="button-primary compact"
-                          disabled={busyAction || !assignCourierByOrder[orderId]}
-                          onClick={() => handleManualAssignCourier(orderId)}
+                          disabled={busyAction || !assignCourierByOrder[order.id]}
+                          onClick={() => handleManualAssignCourier(order.id)}
                         >
                           Tugaskan Kurir
                         </button>
@@ -696,16 +776,13 @@ export default function AdminDashboardPage() {
         </div>
       )}
 
-      {/* =================================================================
-          TAB 3: VERIFIKASI PEMBAYARAN
-         ================================================================= */}
       {activeTab === 'payments' && (
         <section className="panel no-print">
           <div className="section-heading">
             <span className="section-icon"><CreditCard size={20} /></span>
             <div>
               <h2>Verifikasi pembayaran pelanggan ({payments.length})</h2>
-              <p>Periksa bukti transfer / e-wallet dan konfirmasi status pelunasan.</p>
+              <p>Periksa bukti pembayaran pelanggan serta bukti barang sudah diantar kurir sebelum konfirmasi lunas.</p>
             </div>
           </div>
 
@@ -714,34 +791,81 @@ export default function AdminDashboardPage() {
           ) : (
             <div className="nearby-order-list">
               {payments.map((pay) => {
-                const payId = pay.payment_id || pay.id;
-                const statusLower = String(pay.payment_status || '').toLowerCase();
+                const statusLower = String(pay.status || '').toLowerCase();
+                const linkedOrder = orderById.get(Number(pay.order_id));
+                const deliveryProofUrl = linkedOrder?.delivery_proof_url;
+                const orderStatusLabel = linkedOrder?.status ? String(linkedOrder.status).toUpperCase() : null;
+
                 return (
-                  <article key={payId} className="nearby-order-card">
+                  <article key={pay.id} className="nearby-order-card">
                     <div className="activity-card-head">
                       <div>
                         <strong>{pay.order_code} · {pay.customer_name}</strong>
                         <small style={{ display: 'block', color: '#475569' }}>
-                          Metode: {String(pay.payment_method || '').toUpperCase()} · Nominal: {formatRupiah(pay.total_amount || pay.delivery_fee)}
+                          Metode: {String(pay.method || '').toUpperCase()} · Nominal: {formatRupiah(pay.total_amount || pay.amount)}
+                          {orderStatusLabel ? ` · Status Order: ${orderStatusLabel}` : ''}
                         </small>
+                        {linkedOrder?.courier_name && (
+                          <small style={{ display: 'block', color: '#334155' }}>
+                            Kurir Pengantar: <strong>{linkedOrder.courier_name}</strong>
+                          </small>
+                        )}
                       </div>
                       <StatusBadge status={statusLower} />
                     </div>
 
                     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
                       {pay.payment_proof_url && (
-                        <a href={pay.payment_proof_url} target="_blank" rel="noreferrer" className="button-secondary compact">
-                          <ExternalLink size={13} /> Lihat Bukti Bayar
-                        </a>
+                        <button
+                          type="button"
+                          className="button-secondary compact"
+                          onClick={() =>
+                            setPreviewProof({
+                              title: `Bukti Pembayaran · ${pay.order_code}`,
+                              subtitle: `Pelanggan: ${pay.customer_name} · Nominal: ${formatRupiah(pay.total_amount || pay.amount)}`,
+                              url: pay.payment_proof_url
+                            })
+                          }
+                        >
+                          <ImageIcon size={13} /> Lihat Bukti Bayar
+                        </button>
                       )}
+
+                      {deliveryProofUrl && (
+                        <button
+                          type="button"
+                          className="button-secondary compact"
+                          onClick={() =>
+                            setPreviewProof({
+                              title: `Bukti Barang Diantar · ${pay.order_code}`,
+                              subtitle: `Kurir: ${linkedOrder?.courier_name || '—'} · Tujuan: ${linkedOrder?.dropoff_address || '—'}`,
+                              url: deliveryProofUrl
+                            })
+                          }
+                        >
+                          <CheckCircle2 size={13} /> Lihat Bukti Barang Diantar
+                        </button>
+                      )}
+
                       {statusLower !== 'paid' && (
                         <button
                           type="button"
                           className="button-primary compact"
                           disabled={busyAction}
-                          onClick={() => handleVerifyPayment(payId, 'PAID')}
+                          onClick={() => handleVerifyPayment(pay.id, 'PAID')}
                         >
                           <CheckCircle2 size={13} /> Tandai Lunas (PAID)
+                        </button>
+                      )}
+
+                      {statusLower === 'pending' && (
+                        <button
+                          type="button"
+                          className="button-secondary compact"
+                          disabled={busyAction}
+                          onClick={() => handleVerifyPayment(pay.id, 'CANCELLED')}
+                        >
+                          <XCircle size={13} /> Batalkan
                         </button>
                       )}
                     </div>
@@ -753,9 +877,6 @@ export default function AdminDashboardPage() {
         </section>
       )}
 
-      {/* =================================================================
-          TAB 4: VERIFIKASI MITRA LAYANAN
-         ================================================================= */}
       {activeTab === 'partners' && (
         <section className="panel no-print">
           <div className="section-heading">
@@ -771,15 +892,14 @@ export default function AdminDashboardPage() {
           ) : (
             <div className="nearby-order-list">
               {partners.map((partner) => {
-                const partnerId = partner.id;
                 const verStatus = String(partner.verification_status || 'pending').toLowerCase();
                 return (
-                  <article key={partnerId} className="nearby-order-card">
+                  <article key={partner.id} className="nearby-order-card">
                     <div className="activity-card-head">
                       <div>
                         <strong>{partner.service_name}</strong>
                         <small style={{ display: 'block', color: '#475569' }}>
-                          Pengelola: {partner.partner_name} · Area: {partner.service_area}
+                          Pengelola: {partner.name} ({partner.email}) · Area: {partner.service_area}
                         </small>
                       </div>
                       <StatusBadge status={verStatus} />
@@ -788,14 +908,14 @@ export default function AdminDashboardPage() {
                     <p style={{ margin: '5px 0', fontSize: '0.88rem' }}>{partner.description || '—'}</p>
 
                     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
-                      {verStatus !== 'verified' && (
+                      {verStatus !== 'approved' && (
                         <button
                           type="button"
                           className="button-primary compact"
                           disabled={busyAction}
-                          onClick={() => handleVerifyPartner(partnerId, 'VERIFIED')}
+                          onClick={() => handleVerifyPartner(partner.user_id, 'approved')}
                         >
-                          <ShieldCheck size={13} /> Verifikasi Mitra
+                          <ShieldCheck size={13} /> Setujui Mitra
                         </button>
                       )}
                       {verStatus !== 'rejected' && (
@@ -803,7 +923,7 @@ export default function AdminDashboardPage() {
                           type="button"
                           className="button-secondary compact"
                           disabled={busyAction}
-                          onClick={() => handleVerifyPartner(partnerId, 'REJECTED')}
+                          onClick={() => handleVerifyPartner(partner.user_id, 'rejected')}
                         >
                           <XCircle size={13} /> Tolak
                         </button>
@@ -817,29 +937,26 @@ export default function AdminDashboardPage() {
         </section>
       )}
 
-      {/* =================================================================
-          TAB 5: MANAJEMEN PENGGUNA
-         ================================================================= */}
       {activeTab === 'users' && (
-        <section className="panel no-print">
-          <div className="section-heading">
-            <span className="section-icon"><Users size={20} /></span>
-            <div>
-              <h2>Daftar pengguna terdaftar ({users.length})</h2>
-              <p>Kelola status aktif akun pelanggan, kurir, dan administrator.</p>
+        <div className="courier-columns no-print">
+          <section className="panel">
+            <div className="section-heading">
+              <span className="section-icon"><Users size={20} /></span>
+              <div>
+                <h2>Daftar pengguna terdaftar ({users.length})</h2>
+                <p>Kelola status aktif akun pelanggan, kurir, dan administrator.</p>
+              </div>
             </div>
-          </div>
 
-          <div className="nearby-order-list">
-            {users.map((user) => {
-              const uid = user.id || user.user_id;
-              return (
-                <article key={uid} className="nearby-order-card">
+            <div className="nearby-order-list">
+              {users.map((user) => (
+                <article key={user.id} className="nearby-order-card">
                   <div className="activity-card-head">
                     <div>
-                      <strong>{user.full_name}</strong>
+                      <strong>{user.name || user.full_name || 'Pengguna'}</strong>
                       <small style={{ display: 'block', color: '#475569' }}>
-                        {user.email} · Peran: {String(user.role || '').toUpperCase()}
+                        {user.email} · Peran: {String(user.role || '').toUpperCase()} · Status:{' '}
+                        <strong>{Boolean(user.is_active) ? 'AKTIF' : 'NONAKTIF'}</strong>
                       </small>
                     </div>
                     <button
@@ -848,14 +965,164 @@ export default function AdminDashboardPage() {
                       disabled={busyAction}
                       onClick={() => handleToggleUserActive(user)}
                     >
-                      <Bike size={13} /> {user.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                      <Bike size={13} /> {Boolean(user.is_active) ? 'Nonaktifkan' : 'Aktifkan'}
                     </button>
                   </div>
                 </article>
-              );
-            })}
+              ))}
+            </div>
+          </section>
+
+          <section className="panel">
+            <div className="section-heading">
+              <span className="section-icon"><Star size={20} /></span>
+              <div>
+                <h2>Moderasi ulasan pelanggan ({ratings.length})</h2>
+                <p>Tampilkan atau sembunyikan ulasan pelanggan pada profil publik mitra.</p>
+              </div>
+            </div>
+
+            {ratings.length === 0 ? (
+              <div className="empty-note">Belum ada ulasan dari pelanggan.</div>
+            ) : (
+              <div className="nearby-order-list">
+                {ratings.map((item) => (
+                  <article key={item.id} className="nearby-order-card">
+                    <div className="activity-card-head">
+                      <div>
+                        <strong>{item.order_code} · {item.customer_name}</strong>
+                        <small style={{ display: 'block', color: '#d97706', fontWeight: 700 }}>
+                          Skor: {item.score}/5 {item.courier_name ? `· Kurir: ${item.courier_name}` : ''}
+                        </small>
+                      </div>
+                      <button
+                        type="button"
+                        className="button-secondary compact"
+                        disabled={busyAction}
+                        onClick={() => handleToggleRatingVisibility(item)}
+                      >
+                        {Boolean(item.is_visible) ? <><EyeOff size={13} /> Sembunyikan</> : <><Eye size={13} /> Tampilkan</>}
+                      </button>
+                    </div>
+                    <p style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
+                      {item.comment ? `“${item.comment}”` : 'Tanpa komentar tertulis.'}
+                    </p>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {previewProof && (
+        <div
+          className="no-print"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 1300
+          }}
+          onClick={() => setPreviewProof(null)}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: '560px',
+              backgroundColor: '#ffffff',
+              borderRadius: '16px',
+              boxShadow: '0 20px 45px rgba(15, 23, 42, 0.3)',
+              overflow: 'hidden',
+              display: 'flex',
+              flexDirection: 'column'
+            }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div
+              style={{
+                padding: '14px 16px',
+                borderBottom: '1px solid #e2e8f0',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '10px',
+                backgroundColor: '#f8fafc'
+              }}
+            >
+              <div>
+                <strong style={{ display: 'block', fontSize: '0.96rem', color: '#0f172a' }}>
+                  {previewProof.title}
+                </strong>
+                <small style={{ color: '#475569' }}>{previewProof.subtitle}</small>
+              </div>
+              <button
+                type="button"
+                className="button-secondary compact"
+                onClick={() => setPreviewProof(null)}
+                aria-label="Tutup pratinjau"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div
+              style={{
+                padding: '16px',
+                backgroundColor: '#f1f5f9',
+                display: 'flex',
+                justifyContent: 'center',
+                alignItems: 'center',
+                maxHeight: '68vh',
+                overflow: 'auto'
+              }}
+            >
+              <img
+                src={previewProof.url}
+                alt={previewProof.title}
+                style={{
+                  maxWidth: '100%',
+                  maxHeight: '62vh',
+                  borderRadius: '10px',
+                  border: '1px solid #cbd5e1',
+                  objectFit: 'contain',
+                  backgroundColor: '#ffffff'
+                }}
+              />
+            </div>
+
+            <div
+              style={{
+                padding: '12px 16px',
+                borderTop: '1px solid #e2e8f0',
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: '8px',
+                backgroundColor: '#ffffff'
+              }}
+            >
+              <a
+                href={previewProof.url}
+                target="_blank"
+                rel="noreferrer"
+                className="button-secondary compact"
+              >
+                <ExternalLink size={14} /> Buka Ukuran Penuh
+              </a>
+              <button
+                type="button"
+                className="button-primary compact"
+                onClick={() => setPreviewProof(null)}
+              >
+                Tutup
+              </button>
+            </div>
           </div>
-        </section>
+        </div>
       )}
     </div>
   );
